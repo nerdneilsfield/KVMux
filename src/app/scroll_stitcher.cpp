@@ -17,6 +17,7 @@ constexpr std::uint32_t kPassiveSettleFrames = 2;
 constexpr std::uint32_t kPassiveMinDisplacement = 2;
 constexpr double kPassiveUnchangedError = 0.0012;
 constexpr double kPassiveMaxError = 0.008;
+constexpr double kPassiveRefineThreshold = 0.015;
 constexpr std::uint32_t kMaxSampledFineRows = 96;
 constexpr std::uint32_t kMaxSampledCoarseRows = 40;
 constexpr std::size_t kMaxForwardCoarsePeaks = 8;
@@ -503,14 +504,24 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
     std::uint32_t d{};
     double error{};
   };
+  const auto score_candidate = [&](std::uint32_t d, bool reverse) {
+    OverlapScore s = score_overlap(anchor_luma_, anchor_vgrad_prefix_,
+                                   current_luma, current_vgrad_prefix, width_,
+                                   frame_height_, num_strips_, d, reverse);
+    if (s.textured && s.error <= kPassiveRefineThreshold &&
+        frame_height_ - d > kMaxSampledFineRows) {
+      s = score_overlap(anchor_luma_, anchor_vgrad_prefix_, current_luma,
+                        current_vgrad_prefix, width_, frame_height_,
+                        num_strips_, d, reverse, true);
+    }
+    return s;
+  };
   std::vector<Candidate> fwd_candidates;
   bool has_best_fwd = false;
   Candidate best_fwd{};
   for (std::uint32_t d = min_d; d <= max_displacement; ++d) {
     if (!eval_fwd[d]) continue;
-    const OverlapScore s = score_overlap(
-        anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
-        width_, frame_height_, num_strips_, d, false);
+    const OverlapScore s = score_candidate(d, false);
     if (!s.textured) continue;
     fwd_candidates.push_back({d, s.error});
     if (!has_best_fwd || s.error < best_fwd.error) {
@@ -537,35 +548,12 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
   Candidate best_rev{};
   for (std::uint32_t d = min_d; d <= max_displacement; ++d) {
     if (!eval_rev[d]) continue;
-    const OverlapScore s = score_overlap(
-        anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
-        width_, frame_height_, num_strips_, d, true);
+    const OverlapScore s = score_candidate(d, true);
     if (!s.textured) continue;
     if (!has_best_rev || s.error < best_rev.error) {
       has_best_rev = true;
       best_rev = {d, s.error};
     }
-  }
-
-  if (has_best_fwd && best_fwd.error <= kPassiveMaxError &&
-      frame_height_ - best_fwd.d > kMaxSampledFineRows) {
-    const OverlapScore full = score_overlap(
-        anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
-        width_, frame_height_, num_strips_, best_fwd.d, false, true);
-    if (full.textured)
-      best_fwd.error = full.error;
-    else
-      has_best_fwd = false;
-  }
-  if (has_best_rev && best_rev.error <= kPassiveMaxError &&
-      frame_height_ - best_rev.d > kMaxSampledFineRows) {
-    const OverlapScore full = score_overlap(
-        anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
-        width_, frame_height_, num_strips_, best_rev.d, true, true);
-    if (full.textured)
-      best_rev.error = full.error;
-    else
-      has_best_rev = false;
   }
 
   const bool rev_valid =
@@ -578,20 +566,6 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
     return {StitchResult::reverse, best_rev.d};
   }
 
-  if (has_best_fwd && has_second_fwd && best_fwd.error <= kPassiveMaxError &&
-      best_fwd.error < 0.45 * zero_diff &&
-      (!has_best_rev || best_fwd.error < 0.55 * best_rev.error) &&
-      best_fwd.error >= 0.55 * second_fwd.error &&
-      frame_height_ - second_fwd.d > kMaxSampledFineRows) {
-    const OverlapScore full_second = score_overlap(
-        anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
-        width_, frame_height_, num_strips_, second_fwd.d, false, true);
-    if (full_second.textured)
-      second_fwd.error = full_second.error;
-    else
-      has_second_fwd = false;
-  }
-
   const bool fwd_valid =
       has_best_fwd && best_fwd.error <= kPassiveMaxError &&
       best_fwd.error < 0.45 * zero_diff &&
@@ -600,7 +574,7 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
   if (!fwd_valid) {
     pending_rgb_.clear();
     pending_displacement_ = 0;
-    if (zero.textured && zero.error < 0.015 &&
+    if (zero.textured && zero.error < kPassiveRefineThreshold &&
         (!has_best_fwd || best_fwd.error >= zero.error) &&
         (!has_best_rev || best_rev.error >= zero.error)) {
       return {StitchResult::unchanged, 0};

@@ -591,5 +591,78 @@ int main() {
                 "passive signed-pairs pixels");
   }
 
+  // 13. Full-row candidate refinement promotes true displacement past a false
+  // sampled tie.
+  {
+    constexpr std::uint32_t kRefineWidth = 320U;
+    constexpr std::uint32_t kRefineHeight = 960U;
+    constexpr std::uint32_t kTrueShift = 24U;
+    constexpr std::uint32_t kFalseShift = 4U;
+    constexpr std::uint32_t kRows4 = kRefineHeight - kFalseShift;
+    std::vector<bool> used_in_d4(kRefineHeight + kTrueShift, false);
+    for (std::uint32_t i = 0; i < 96U; ++i) {
+      const std::uint32_t lo = static_cast<std::uint32_t>(
+          (static_cast<std::uint64_t>(i) * kRows4) / 96U);
+      const std::uint32_t hi = static_cast<std::uint32_t>(
+          (static_cast<std::uint64_t>(i + 1U) * kRows4) / 96U);
+      const std::uint32_t span = hi - lo;
+      std::uint32_t r = lo;
+      if (span > 1U) {
+        const std::uint32_t hash =
+            static_cast<std::uint32_t>(i * i * 2654435761U + i * 2246822519U) >>
+            16U;
+        r = lo + static_cast<std::uint32_t>(
+                     (static_cast<std::uint64_t>(hash) * span) >> 16U);
+      }
+      used_in_d4[kFalseShift + r] = true;
+      used_in_d4[kTrueShift + r] = true;
+    }
+    const std::uint32_t total_rows = kRefineHeight + kTrueShift;
+    std::vector<std::uint8_t> full(
+        static_cast<std::size_t>(kRefineWidth) * total_rows * 3U, 240);
+    for (std::uint32_t y = 0; y < total_rows; ++y) {
+      const bool marked =
+          y >= kTrueShift && y < 480U && !used_in_d4[y] && !used_in_d4[y - 20U];
+      const std::uint32_t py = y % 20U;
+      for (std::uint32_t x = 0; x < kRefineWidth; ++x) {
+        std::uint8_t v = 240;
+        if (py >= 4U && py < 12U && (((x / 10U) + py) % 2U == 0U)) v = 40;
+        if (marked) v = static_cast<std::uint8_t>(255U - v);
+        const std::size_t idx =
+            (static_cast<std::size_t>(y) * kRefineWidth + x) * 3U;
+        full[idx] = v;
+        full[idx + 1U] = v;
+        full[idx + 2U] = v;
+      }
+    }
+    const std::size_t frame_bytes =
+        static_cast<std::size_t>(kRefineWidth) * kRefineHeight * 3U;
+    const auto f0 = std::span<const std::uint8_t>(full.data(), frame_bytes);
+    const auto f24 = std::span<const std::uint8_t>(
+        full.data() + static_cast<std::size_t>(kTrueShift) * kRefineWidth * 3U,
+        frame_bytes);
+
+    ScrollStitcher passive(passive_cfg);
+    ok &= check(passive.add(f0, kRefineWidth, kRefineHeight, 1).result ==
+                    StitchResult::started,
+                "passive refine-tie start");
+    auto u1 = passive.add(f24, kRefineWidth, kRefineHeight, 2);
+    auto u2 = passive.add(f24, kRefineWidth, kRefineHeight, 3);
+    auto u3 = passive.add(f24, kRefineWidth, kRefineHeight, 4);
+    ok &= check(
+        u1.result == StitchResult::settling && u1.displacement == kTrueShift,
+        "passive refine-tie s1");
+    ok &= check(
+        u2.result == StitchResult::settling && u2.displacement == kTrueShift,
+        "passive refine-tie s2");
+    ok &= check(
+        u3.result == StitchResult::appended && u3.displacement == kTrueShift,
+        "passive refine-tie appended");
+    ok &= check(passive.height() == total_rows, "passive refine-tie height");
+    ok &= check(std::vector<std::uint8_t>(passive.pixels().begin(),
+                                          passive.pixels().end()) == full,
+                "passive refine-tie pixels");
+  }
+
   return ok ? 0 : 1;
 }
