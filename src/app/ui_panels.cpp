@@ -494,13 +494,17 @@ void append_media_menu(UiState& ui, const SessionView& view,
                      "A recording is already active.");
     ImGui::CloseCurrentPopup();
   }
+  const auto now = std::chrono::steady_clock::now();
+  const bool decoded_fresh = decoded_video_fresh(view.snapshot, now);
   const char* scroll_reason = region_reason(frame, region);
   if (scroll_reason == nullptr && media.scroll_active)
     scroll_reason = "正在滚动截图中";
+  if (scroll_reason == nullptr && !decoded_fresh)
+    scroll_reason = "等待有效解码画面";
   if (media_menu_item("Start scrolling", scroll_reason == nullptr,
                       scroll_reason)) {
-    const bool wheel_mode = !ui.connection.capture_only && view.control.ready &&
-                            view.snapshot.input_state != InputState::fault;
+    const bool wheel_mode = control_ready_for_wheel_scroll(
+        view.snapshot, ui.connection.capture_only);
     const ScrollCaptureMode mode = wheel_mode ? ScrollCaptureMode::wheel_guided
                                               : ScrollCaptureMode::passive;
     const FrameCrop scroll_crop = media.saved_region.value_or(FrameCrop{});
@@ -1437,7 +1441,7 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
   std::snprintf(right, sizeof(right), "%s  %.1f/%.1f fps",
                 view.resolution.c_str(), d.decode_fps, d.unique_present_fps);
   const bool pasting = view.snapshot.text_paste_active;
-  const bool scrolling = ui.media.scroll_active;
+  const bool scrolling = ui.media.scroll_active && ui.media.scroll_passive;
   if (!ui.overlay.show_status) return actions;
   const auto overlay_flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
@@ -1503,27 +1507,23 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
         rec.scroll_height > 0
             ? rec.scroll_height
             : (ui.media.saved_region ? ui.media.saved_region->height : 0U);
-    if (ui.media.scroll_passive) {
-      const char* const tracking_label = [&] {
-        switch (rec.scroll_tracking) {
-          case ScrollTrackingState::waiting:
-            return "waiting for scroll";
-          case ScrollTrackingState::settling:
-            return "settling...";
-          case ScrollTrackingState::appended:
-            return "tracking";
-          case ScrollTrackingState::reverse:
-            return "scrolled up (ignored)";
-          case ScrollTrackingState::overlap_lost:
-            return "overlap lost - scroll back slowly";
-        }
-        return "waiting for scroll";
-      }();
-      ImGui::Text("Scroll (passive): %ux%u px · %s", width, height,
-                  tracking_label);
-    } else {
-      ImGui::Text("Scroll: %ux%u px", width, height);
-    }
+    const char* const tracking_label = [&] {
+      switch (rec.scroll_tracking) {
+        case ScrollTrackingState::waiting:
+          return "waiting for scroll";
+        case ScrollTrackingState::settling:
+          return "settling...";
+        case ScrollTrackingState::appended:
+          return "tracking";
+        case ScrollTrackingState::reverse:
+          return "scrolled up (ignored)";
+        case ScrollTrackingState::overlap_lost:
+          return "overlap lost - scroll back slowly";
+      }
+      return "waiting for scroll";
+    }();
+    ImGui::Text("Scroll (passive): %ux%u px · %s", width, height,
+                tracking_label);
     if (!view.remote_input) {
       ImGui::SameLine();
       if (ImGui::Button("Finish")) {

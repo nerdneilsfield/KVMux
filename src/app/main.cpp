@@ -1247,12 +1247,15 @@ int main(int argc, char** argv) {
       }
     }
     const auto snapshot = session->snapshot();
+    const bool scroll_video_fresh =
+        ui.media.scroll_passive
+            ? decoded_video_fresh(snapshot, std::chrono::steady_clock::now())
+            : snapshot.video_fresh;
     if (ui.media.scroll_active &&
-        (!snapshot.video_fresh ||
-         (!ui.media.scroll_passive &&
-          snapshot.input_state == InputState::fault))) {
-      recording.cancel_scroll(!snapshot.video_fresh ? "stale-video"
-                                                    : "input-fault");
+        (!scroll_video_fresh || (!ui.media.scroll_passive &&
+                                 snapshot.input_state == InputState::fault))) {
+      recording.cancel_scroll(!scroll_video_fresh ? "stale-video"
+                                                  : "input-fault");
       clear_scroll_ui(ui.media);
     }
     if (current_frame && snapshot.video_fresh &&

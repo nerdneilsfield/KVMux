@@ -637,4 +637,21 @@ inline void clear_scroll_ui(MediaUi& media) noexcept {
   media.scroll_next_sample_at = {};
 }
 
+inline bool decoded_video_fresh(
+    const KvmSessionSnapshot& snapshot,
+    std::chrono::steady_clock::time_point now) noexcept {
+  return snapshot.video_fresh && snapshot.video.processed_frames > 0 &&
+         snapshot.video.latest_arrival !=
+             std::chrono::steady_clock::time_point{} &&
+         now - snapshot.video.latest_arrival < std::chrono::milliseconds(500);
+}
+
+inline bool control_ready_for_wheel_scroll(const KvmSessionSnapshot& snapshot,
+                                           bool capture_only) noexcept {
+  return !capture_only && snapshot.input_state == InputState::preview &&
+         snapshot.control.state == ControlConnectionState::ready &&
+         snapshot.control.target_usb_ready &&
+         snapshot.control.release_confirmed;
+}
+
 }  // namespace kvmux

@@ -112,6 +112,45 @@ std::vector<std::uint8_t> periodic_page(std::uint32_t width,
   return result;
 }
 
+std::vector<std::uint8_t> repeating_textured_page(std::uint32_t width,
+                                                  std::uint32_t first,
+                                                  std::uint32_t rows,
+                                                  std::uint32_t period) {
+  auto full = textured_page(width, 0, period);
+  const std::size_t row_bytes = static_cast<std::size_t>(width) * 3U;
+  std::vector<std::uint8_t> result(static_cast<std::size_t>(rows) * row_bytes);
+  for (std::uint32_t ly = 0; ly < rows; ++ly) {
+    const std::uint32_t src_y = (first + ly) % period;
+    std::copy_n(full.data() + static_cast<std::size_t>(src_y) * row_bytes,
+                row_bytes,
+                result.data() + static_cast<std::size_t>(ly) * row_bytes);
+  }
+  return result;
+}
+
+std::vector<std::uint8_t> antisymmetric_pairs_page(std::uint32_t width,
+                                                   std::uint32_t first,
+                                                   std::uint32_t rows) {
+  std::vector<std::uint8_t> result(static_cast<std::size_t>(width) * rows * 3U,
+                                   128);
+  for (std::uint32_t ly = 0; ly < rows; ++ly) {
+    const std::uint32_t gy = first + ly;
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const std::uint32_t bx = x / 2U;
+      const std::uint32_t h =
+          ((gy * 2654435761U) ^ (bx * 2246822519U) ^ (gy >> 2U)) >> 16U;
+      const std::uint8_t v = static_cast<std::uint8_t>(20U + (h % 216U));
+      const std::uint8_t px =
+          (x % 2U == 0U) ? v : static_cast<std::uint8_t>(255U - v);
+      const std::size_t idx = (static_cast<std::size_t>(ly) * width + x) * 3U;
+      result[idx] = px;
+      result[idx + 1U] = px;
+      result[idx + 2U] = px;
+    }
+  }
+  return result;
+}
+
 bool check(bool value, const char* text) {
   if (!value) std::cerr << text << '\n';
   return value;
@@ -370,6 +409,52 @@ int main() {
                     StitchResult::size_limit,
                 "passive cap triggers size_limit");
     ok &= check(capped.height() == kHeight, "passive cap preserves height");
+
+    auto settled_over = textured_page(kWidth, 18U, kHeight);
+    ok &= check(capped.add(settled_over, kWidth, kHeight, 3).result ==
+                    StitchResult::settling,
+                "passive cap settling before flush");
+    ok &= check(capped.flush_pending().result == StitchResult::size_limit,
+                "passive cap flush triggers size_limit");
+    ok &=
+        check(capped.height() == kHeight, "passive cap flush preserves height");
+  }
+
+  // 8. Periodically repeating content scrolled upward must not falsely append.
+  {
+    ScrollStitcher passive(passive_cfg);
+    constexpr std::uint32_t kPeriod = 140U;
+    ok &= check(
+        passive.add(repeating_textured_page(kWidth, 60U, kHeight, kPeriod),
+                    kWidth, kHeight, 1)
+                .result == StitchResult::started,
+        "passive repeat-up start");
+    auto up = passive.add(repeating_textured_page(kWidth, 0U, kHeight, kPeriod),
+                          kWidth, kHeight, 2);
+    ok &= check(up.result == StitchResult::bad_match,
+                "passive repeat-up rejects ambiguous direction");
+    ok &= check(passive.height() == kHeight,
+                "passive repeat-up preserves height");
+  }
+
+  // 9. Anti-symmetric (v, 255-v) pairs preserve coarse contrast signal.
+  {
+    constexpr std::uint32_t kAntiWidth = 128U;
+    ScrollStitcher passive(passive_cfg);
+    ok &= check(passive.add(antisymmetric_pairs_page(kAntiWidth, 0U, kHeight),
+                            kAntiWidth, kHeight, 1)
+                        .result == StitchResult::started,
+                "passive antisymmetric start");
+    auto shifted = antisymmetric_pairs_page(kAntiWidth, 60U, kHeight);
+    auto u = passive.add(shifted, kAntiWidth, kHeight, 2);
+    ok &= check(u.result == StitchResult::appended && u.displacement == 60U,
+                "passive antisymmetric appended 60");
+    ok &= check(passive.height() == kHeight + 60U,
+                "passive antisymmetric height");
+    ok &= check(std::vector<std::uint8_t>(passive.pixels().begin(),
+                                          passive.pixels().end()) ==
+                    antisymmetric_pairs_page(kAntiWidth, 0U, kHeight + 60U),
+                "passive antisymmetric pixels");
   }
 
   return ok ? 0 : 1;

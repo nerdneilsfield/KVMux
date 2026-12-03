@@ -56,23 +56,6 @@ enum class ScrollTrackingState {
   }
   return "unknown";
 }
-
-[[nodiscard]] inline const char* scroll_tracking_name(
-    ScrollTrackingState state) {
-  switch (state) {
-    case ScrollTrackingState::waiting:
-      return "waiting";
-    case ScrollTrackingState::settling:
-      return "settling";
-    case ScrollTrackingState::appended:
-      return "appended";
-    case ScrollTrackingState::reverse:
-      return "reverse";
-    case ScrollTrackingState::overlap_lost:
-      return "overlap-lost";
-  }
-  return "unknown";
-}
 struct FrameCrop {
   unsigned x{}, y{}, width{}, height{};
 };

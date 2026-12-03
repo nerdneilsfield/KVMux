@@ -996,7 +996,6 @@ void Recording::worker() {
         std::lock_guard lock(mutex_);
         if (update.result == StitchResult::started) {
           status_.scroll_state = ScrollCaptureState::capturing;
-          status_.scroll_mode = scroll_begin->mode;
           status_.scroll_tracking = ScrollTrackingState::waiting;
           status_.scroll_appends = 0;
           status_.scroll_width = scroll_begin->crop.width;
@@ -1080,43 +1079,55 @@ void Recording::worker() {
       const auto flushed = scroll_stitcher_->flush_pending();
       const unsigned width = scroll_stitcher_->width();
       const unsigned height = scroll_stitcher_->height();
-      if (flushed.result == StitchResult::appended) {
+      if (flushed.result == StitchResult::size_limit) {
+        scroll_stitcher_.reset();
+        constexpr char failure[] =
+            "Scrolling screenshot reached its size limit.";
         {
           std::lock_guard lock(mutex_);
+          status_.scroll_state = ScrollCaptureState::failed;
+          status_.scroll_error = failure;
           status_.scroll_height = height;
-          status_.scroll_tracking = ScrollTrackingState::appended;
-          ++status_.scroll_appends;
         }
-        spdlog::debug("scroll flush: result=appended offset={} size={}x{}",
-                      flushed.displacement, width, height);
-      } else if (flushed.result == StitchResult::size_limit) {
         spdlog::debug("scroll flush: result=size-limit size={}x{}", width,
                       height);
-      }
-      const auto dir = downloads_directory();
-      std::error_code ec;
-      std::filesystem::create_directories(dir, ec);
-      const auto path = timestamped(dir, ".jpeg");
-      const bool ok = !ec && write_rgb_jpeg(scroll_stitcher_->pixels(), width,
-                                            height, path);
-      const std::string failure =
-          ec ? "create Downloads directory: " + ec.message()
-             : "Could not write scrolling JPEG.";
-      scroll_stitcher_.reset();
-      {
-        std::lock_guard lock(mutex_);
-        status_.scroll_state =
-            ok ? ScrollCaptureState::idle : ScrollCaptureState::failed;
-        if (ok)
-          status_.last_scroll_path = path;
-        else
-          status_.scroll_error = failure;
-      }
-      if (ok) {
-        spdlog::debug("scroll saved: path={} width={} height={}",
-                      path_text(path), width, height);
-      } else {
         spdlog::debug("scroll state: failed error={}", failure);
+      } else {
+        if (flushed.result == StitchResult::appended) {
+          {
+            std::lock_guard lock(mutex_);
+            status_.scroll_height = height;
+            status_.scroll_tracking = ScrollTrackingState::appended;
+            ++status_.scroll_appends;
+          }
+          spdlog::debug("scroll flush: result=appended offset={} size={}x{}",
+                        flushed.displacement, width, height);
+        }
+        const auto dir = downloads_directory();
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const auto path = timestamped(dir, ".jpeg");
+        const bool ok = !ec && write_rgb_jpeg(scroll_stitcher_->pixels(), width,
+                                              height, path);
+        const std::string failure =
+            ec ? "create Downloads directory: " + ec.message()
+               : "Could not write scrolling JPEG.";
+        scroll_stitcher_.reset();
+        {
+          std::lock_guard lock(mutex_);
+          status_.scroll_state =
+              ok ? ScrollCaptureState::idle : ScrollCaptureState::failed;
+          if (ok)
+            status_.last_scroll_path = path;
+          else
+            status_.scroll_error = failure;
+        }
+        if (ok) {
+          spdlog::debug("scroll saved: path={} width={} height={}",
+                        path_text(path), width, height);
+        } else {
+          spdlog::debug("scroll state: failed error={}", failure);
+        }
       }
     }
     if (stop && impl_) {
