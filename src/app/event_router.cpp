@@ -176,22 +176,22 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
     }
     return;
   }
-  if (media.scroll_active && (event.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
-                              event.type == SDL_EVENT_WINDOW_MINIMIZED ||
-                              event.type == SDL_EVENT_WINDOW_HIDDEN ||
-                              (event.type == SDL_EVENT_KEY_DOWN &&
-                               event.key.scancode == SDL_SCANCODE_ESCAPE))) {
+  const bool scroll_escape = event.type == SDL_EVENT_KEY_DOWN &&
+                             event.key.scancode == SDL_SCANCODE_ESCAPE;
+  const bool scroll_window_lost =
+      !media.scroll_passive && (event.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+                                event.type == SDL_EVENT_WINDOW_MINIMIZED ||
+                                event.type == SDL_EVENT_WINDOW_HIDDEN);
+  if (media.scroll_active && (scroll_escape || scroll_window_lost)) {
     const char* reason = "focus";
-    if (event.type == SDL_EVENT_KEY_DOWN &&
-        event.key.scancode == SDL_SCANCODE_ESCAPE)
+    if (scroll_escape)
       reason = "escape";
     else if (event.type == SDL_EVENT_WINDOW_MINIMIZED)
       reason = "minimized";
     else if (event.type == SDL_EVENT_WINDOW_HIDDEN)
       reason = "hidden";
     ui.recording->cancel_scroll(reason);
-    media.scroll_active = false;
-    media.scroll_sample_after.reset();
+    clear_scroll_ui(media);
   }
   if (media.region_selecting) {
     const bool escape = event.type == SDL_EVENT_KEY_DOWN &&
@@ -333,7 +333,7 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
     host.remote_buttons |= SDL_BUTTON_MASK(event.button.button);
   if (event.type == SDL_EVENT_MOUSE_BUTTON_UP)
     host.remote_buttons &= ~SDL_BUTTON_MASK(event.button.button);
-  if (media.scroll_active && remote_input &&
+  if (media.scroll_active && !media.scroll_passive && remote_input &&
       event.type == SDL_EVENT_MOUSE_WHEEL) {
     const double sign =
         event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0 : 1.0;

@@ -279,6 +279,98 @@ static void require_scroll_even_crop(const std::filesystem::path& directory) {
   recording.shutdown();
 }
 
+static kvmux::VideoFrame textured_scroll_frame(int width, int height,
+                                               int scroll_y) {
+  kvmux::VideoFrame value;
+  value.arrival = std::chrono::steady_clock::now();
+  value.frame = {av_frame_alloc(), [](AVFrame* p) { av_frame_free(&p); }};
+  value.frame->format = AV_PIX_FMT_YUV420P;
+  value.frame->width = width;
+  value.frame->height = height;
+  require(av_frame_get_buffer(value.frame.get(), 32) >= 0,
+          "passive scroll frame buffer");
+  for (int y = 0; y < height; ++y) {
+    const unsigned gy = static_cast<unsigned>(y + scroll_y);
+    const unsigned line = gy / 14U;
+    const unsigned in_line = gy % 14U;
+    const unsigned hash = (line * 2654435761U) ^ (line >> 3U);
+    const unsigned margin_l = 8U + (hash % 16U);
+    const unsigned margin_r =
+        static_cast<unsigned>(width) - 8U - ((hash >> 4U) % 24U);
+    for (int x = 0; x < width; ++x) {
+      std::uint8_t luma = 240;
+      if (in_line >= 3U && in_line <= 10U &&
+          static_cast<unsigned>(x) >= margin_l &&
+          static_cast<unsigned>(x) < margin_r) {
+        const unsigned cell = static_cast<unsigned>(x) / 6U;
+        const unsigned cell_hash =
+            ((line + 17U) * 73856093U) ^ (cell * 19349663U);
+        if (((cell_hash >> (in_line & 7U)) & 3U) != 0U &&
+            (static_cast<unsigned>(x) % 6U) < 4U) {
+          luma = static_cast<std::uint8_t>(28U + (cell_hash & 47U));
+        }
+      }
+      value.frame
+          ->data[0][static_cast<std::ptrdiff_t>(y) * value.frame->linesize[0] +
+                    x] = luma;
+    }
+  }
+  for (int plane = 1; plane < 3; ++plane)
+    for (int y = 0; y < height / 2; ++y)
+      std::fill_n(value.frame->data[plane] + static_cast<std::ptrdiff_t>(y) *
+                                                 value.frame->linesize[plane],
+                  width / 2, 128);
+  return value;
+}
+
+static void require_passive_scroll(const std::filesystem::path& directory) {
+  kvmux::Recording recording(directory);
+  constexpr kvmux::FrameCrop crop{16, 20, 160, 120};
+  require(recording.start_scroll(textured_scroll_frame(192, 160, 0), crop,
+                                 kvmux::ScrollCaptureMode::passive),
+          "passive scroll start");
+  const auto started =
+      wait_scroll(recording, kvmux::ScrollCaptureState::capturing);
+  require(started.scroll_state == kvmux::ScrollCaptureState::capturing &&
+              started.scroll_mode == kvmux::ScrollCaptureMode::passive,
+          "passive scroll capturing");
+
+  require(recording.sample_scroll(textured_scroll_frame(192, 160, 60)),
+          "passive checkpoint sample");
+  kvmux::RecordingStatus mid;
+  for (int i = 0; i < 200; ++i) {
+    mid = recording.status();
+    if (mid.scroll_height == 180 ||
+        mid.scroll_state == kvmux::ScrollCaptureState::failed)
+      break;
+    std::this_thread::sleep_for(10ms);
+  }
+  require(mid.scroll_height == 180 &&
+              mid.scroll_tracking == kvmux::ScrollTrackingState::appended,
+          "passive checkpoint appended");
+
+  require(recording.sample_scroll(textured_scroll_frame(192, 160, 76)),
+          "passive settling sample");
+  for (int i = 0; i < 200; ++i) {
+    mid = recording.status();
+    if (mid.scroll_tracking == kvmux::ScrollTrackingState::settling ||
+        mid.scroll_state == kvmux::ScrollCaptureState::failed)
+      break;
+    std::this_thread::sleep_for(10ms);
+  }
+  require(mid.scroll_tracking == kvmux::ScrollTrackingState::settling,
+          "passive sample entered settling");
+
+  require(recording.finish_scroll(), "passive scroll finish");
+  const auto done = wait_scroll(recording, kvmux::ScrollCaptureState::idle);
+  require(done.scroll_state == kvmux::ScrollCaptureState::idle &&
+              done.scroll_error.empty() && !done.last_scroll_path.empty(),
+          done.scroll_error.c_str());
+  parse_output(done.last_scroll_path, 160, 196);
+  require_nonblank_jpeg(done.last_scroll_path);
+  recording.shutdown();
+}
+
 static void require_full_frame_recording(
     const std::filesystem::path& directory) {
   const auto crop =
@@ -316,6 +408,7 @@ int main() {
   require_region_confirm_mapping();
   require_even_region_alignment();
   require_scroll_even_crop(directory);
+  require_passive_scroll(directory);
   require_full_frame_recording(directory);
   kvmux::Recording recording(directory);
   auto first = frame();

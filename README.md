@@ -147,9 +147,14 @@ Escape or **取消** leaves without saving. Pointer events during selection stay
 on this computer. The Host key stays local. The outline stays until **Clear
 region**.
 
-**Start scrolling** needs a saved region and a control connection, and only
-scrolls downward. Each downward wheel step uses the next fresh frame.
-**Finish scrolling screenshot** saves one JPEG. Escape cancels.
+**Start scrolling** needs a saved region and only scrolls downward. When a
+control connection is ready, KVMux activates control and uses each downward
+wheel step with the next fresh frame. When no control connection is available,
+KVMux automatically enters passive scrolling mode: draw the region inside the
+scrollable content area (avoiding full-width sticky headers/footers), scroll
+on the target machine using its own input, and use **Finish** / **Cancel** in
+the status bar (or menu) when done; window focus loss does not cancel passive
+scrolling. **Finish scrolling screenshot** saves one JPEG. Escape cancels.
 
 **Pause**, **Resume**, and **Stop** remain. **Stop** waits for the file.
 Screenshots and recordings stay on this computer.

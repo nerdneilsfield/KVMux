@@ -71,3 +71,11 @@ From repository root, build `kvmux`, run the focused screenshot/stitch/recording
 ## Progress and handoff
 
 Reference inspection and repository integration tracing are complete. T1 is next. No design blocker remains.
+
+## Mouse-free passive scrolling addendum (2026-12-03)
+
+When no control connection is ready (`capture_only`, or control link disconnected/faulted), **Start scrolling** automatically switches to `ScrollCaptureMode::passive` instead of blocking or activating control:
+
+- The main loop samples fresh decoded frames (~30 Hz) into `Recording`'s bounded capacity-1 `scroll_latest_` mailbox without requiring remote wheel events.
+- `ScrollStitcher` keeps `wheel_guided` behavior unchanged and adds a passive BT.601 luma coarse-to-fine multi-strip capped-L1 matcher with texture and uniqueness checks, settle-vs-checkpoint commits, `flush_pending()` on finish, and anchor preservation on `unchanged`/`settling`/`reverse`/`bad_match`.
+- Users are instructed to draw the region inside the scrollable content area (excluding full-width sticky bars); narrow scrollbars and a stationary cursor are tolerated by trimmed multi-strip scoring. Window focus loss/minimize no longer cancels passive scrolling; `Escape`, `Cancel`, stale video, or session teardown cancels it.

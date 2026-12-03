@@ -495,15 +495,29 @@ void append_media_menu(UiState& ui, const SessionView& view,
     ImGui::CloseCurrentPopup();
   }
   const char* scroll_reason = region_reason(frame, region);
-  if (scroll_reason == nullptr && ui.connection.capture_only)
-    scroll_reason = "滚动截图需要控制连接";
+  if (scroll_reason == nullptr && media.scroll_active)
+    scroll_reason = "正在滚动截图中";
   if (media_menu_item("Start scrolling", scroll_reason == nullptr,
                       scroll_reason)) {
+    const bool wheel_mode = !ui.connection.capture_only && view.control.ready &&
+                            view.snapshot.input_state != InputState::fault;
+    const ScrollCaptureMode mode = wheel_mode ? ScrollCaptureMode::wheel_guided
+                                              : ScrollCaptureMode::passive;
     const FrameCrop scroll_crop = media.saved_region.value_or(FrameCrop{});
-    if (recording.start_scroll(*view.frame, scroll_crop)) {
+    if (recording.start_scroll(*view.frame, scroll_crop, mode)) {
+      clear_scroll_ui(media);
       media.scroll_active = true;
-      actions.add(action(UiActionKind::activate_control));
-      set_media_notice(media, "Scrolling capture started.", false);
+      media.scroll_passive = !wheel_mode;
+      if (wheel_mode) {
+        actions.add(action(UiActionKind::activate_control));
+        set_media_notice(media, "Scrolling capture started.", false);
+      } else {
+        set_media_notice(
+            media,
+            "Passive scrolling started. Scroll downward inside the selected "
+            "content region, then click Finish.",
+            false);
+      }
       ImGui::CloseCurrentPopup();
     } else {
       const auto scroll = recording.status();
@@ -542,12 +556,17 @@ void append_media_menu(UiState& ui, const SessionView& view,
     (void)recording.stop();
   if (media.scroll_active && ImGui::MenuItem("Finish scrolling screenshot")) {
     if (recording.finish_scroll())
-      media.scroll_active = false;
+      clear_scroll_ui(media);
     else
       notice_failure(media,
                      std::string("Scrolling capture is ") +
                          scroll_state_name(recording.status().scroll_state),
                      "Scrolling capture is not ready to finish.");
+  }
+  if (media.scroll_active && ImGui::MenuItem("Cancel scrolling screenshot")) {
+    recording.cancel_scroll("menu");
+    clear_scroll_ui(media);
+    ImGui::CloseCurrentPopup();
   }
 }
 
@@ -1115,16 +1134,14 @@ void sync_media_feedback(UiState& ui, const RecordingStatus& media_status) {
       set_media_notice(
           media, "Scrolling screenshot error: " + media.displayed_scroll_error,
           true);
-      media.scroll_active = false;
-      media.scroll_sample_after.reset();
+      clear_scroll_ui(media);
       ui.recording->cancel_scroll("error");
     }
   }
   if (media_status.last_scroll_path != media.displayed_scroll_path) {
     media.displayed_scroll_path = media_status.last_scroll_path;
     if (!media.displayed_scroll_path.empty()) {
-      media.scroll_active = false;
-      media.scroll_sample_after.reset();
+      clear_scroll_ui(media);
     }
   }
 }
@@ -1178,6 +1195,7 @@ void log_debug_session(UiState& ui, const SessionView& view,
       snapshot_status +
       " recording=" + debug_recording_state(view.recording.state) +
       " scroll=" + scroll_state_name(view.recording.scroll_state) +
+      " scroll-mode=" + scroll_mode_name(view.recording.scroll_mode) +
       " session-error=" +
       (view.snapshot.session_error.empty() ? "none" : "present");
   if (status != ui.last_debug_status) {
@@ -1419,6 +1437,7 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
   std::snprintf(right, sizeof(right), "%s  %.1f/%.1f fps",
                 view.resolution.c_str(), d.decode_fps, d.unique_present_fps);
   const bool pasting = view.snapshot.text_paste_active;
+  const bool scrolling = ui.media.scroll_active;
   if (!ui.overlay.show_status) return actions;
   const auto overlay_flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
@@ -1427,6 +1446,7 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
   const float text_height = ImGui::GetTextLineHeight();
   float status_height = text_height + 8.F;
   if (pasting) status_height += ImGui::GetFrameHeightWithSpacing();
+  if (scrolling) status_height += ImGui::GetFrameHeightWithSpacing();
   ImGui::SetNextWindowPos(
       {viewport->Pos.x, viewport->Pos.y + viewport->Size.y - status_height});
   ImGui::SetNextWindowSize({viewport->Size.x, status_height});
@@ -1471,6 +1491,57 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
       ui.paste.buffer.fill('\0');
       ui.paste.removed = 0;
       actions.add(action(UiActionKind::cancel_text_paste));
+    }
+  }
+  if (scrolling) {
+    const auto& rec = view.recording;
+    const unsigned width =
+        rec.scroll_width > 0
+            ? rec.scroll_width
+            : (ui.media.saved_region ? ui.media.saved_region->width : 0U);
+    const unsigned height =
+        rec.scroll_height > 0
+            ? rec.scroll_height
+            : (ui.media.saved_region ? ui.media.saved_region->height : 0U);
+    if (ui.media.scroll_passive) {
+      const char* const tracking_label = [&] {
+        switch (rec.scroll_tracking) {
+          case ScrollTrackingState::waiting:
+            return "waiting for scroll";
+          case ScrollTrackingState::settling:
+            return "settling...";
+          case ScrollTrackingState::appended:
+            return "tracking";
+          case ScrollTrackingState::reverse:
+            return "scrolled up (ignored)";
+          case ScrollTrackingState::overlap_lost:
+            return "overlap lost - scroll back slowly";
+        }
+        return "waiting for scroll";
+      }();
+      ImGui::Text("Scroll (passive): %ux%u px · %s", width, height,
+                  tracking_label);
+    } else {
+      ImGui::Text("Scroll: %ux%u px", width, height);
+    }
+    if (!view.remote_input) {
+      ImGui::SameLine();
+      if (ImGui::Button("Finish")) {
+        if (ui.recording->finish_scroll()) {
+          clear_scroll_ui(ui.media);
+        } else {
+          notice_failure(
+              ui.media,
+              std::string("Scrolling capture is ") +
+                  scroll_state_name(ui.recording->status().scroll_state),
+              "Scrolling capture is not ready to finish.");
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Cancel")) {
+        ui.recording->cancel_scroll("button");
+        clear_scroll_ui(ui.media);
+      }
     }
   }
   ImGui::End();

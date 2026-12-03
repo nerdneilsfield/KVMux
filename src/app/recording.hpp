@@ -23,6 +23,13 @@ enum class RecordingState {
   failed
 };
 enum class ScrollCaptureState { idle, starting, capturing, finishing, failed };
+enum class ScrollTrackingState {
+  waiting,
+  settling,
+  appended,
+  reverse,
+  overlap_lost
+};
 
 [[nodiscard]] inline const char* scroll_state_name(ScrollCaptureState state) {
   switch (state) {
@@ -36,6 +43,33 @@ enum class ScrollCaptureState { idle, starting, capturing, finishing, failed };
       return "finishing";
     case ScrollCaptureState::failed:
       return "failed";
+  }
+  return "unknown";
+}
+
+[[nodiscard]] inline const char* scroll_mode_name(ScrollCaptureMode mode) {
+  switch (mode) {
+    case ScrollCaptureMode::wheel_guided:
+      return "wheel";
+    case ScrollCaptureMode::passive:
+      return "passive";
+  }
+  return "unknown";
+}
+
+[[nodiscard]] inline const char* scroll_tracking_name(
+    ScrollTrackingState state) {
+  switch (state) {
+    case ScrollTrackingState::waiting:
+      return "waiting";
+    case ScrollTrackingState::settling:
+      return "settling";
+    case ScrollTrackingState::appended:
+      return "appended";
+    case ScrollTrackingState::reverse:
+      return "reverse";
+    case ScrollTrackingState::overlap_lost:
+      return "overlap-lost";
   }
   return "unknown";
 }
@@ -120,6 +154,9 @@ struct RecordingStatus {
   std::string snapshot_error;
   unsigned width{}, height{};
   ScrollCaptureState scroll_state{ScrollCaptureState::idle};
+  ScrollCaptureMode scroll_mode{ScrollCaptureMode::wheel_guided};
+  ScrollTrackingState scroll_tracking{ScrollTrackingState::waiting};
+  unsigned scroll_appends{};
   std::filesystem::path last_scroll_path;
   std::string scroll_error;
   unsigned scroll_width{}, scroll_height{};
@@ -137,8 +174,9 @@ class Recording final {
   [[nodiscard]] std::filesystem::path downloads_directory() const;
   [[nodiscard]] bool snapshot(const VideoFrame& frame,
                               std::optional<FrameCrop> crop = std::nullopt);
-  [[nodiscard]] bool start_scroll(const VideoFrame& first_frame,
-                                  FrameCrop crop);
+  [[nodiscard]] bool start_scroll(
+      const VideoFrame& first_frame, FrameCrop crop,
+      ScrollCaptureMode mode = ScrollCaptureMode::wheel_guided);
   [[nodiscard]] bool sample_scroll(const VideoFrame& frame);
   [[nodiscard]] bool finish_scroll();
   void cancel_scroll(const char* reason);
@@ -175,6 +213,7 @@ class Recording final {
   struct ScrollRequest {
     VideoFrame frame;
     FrameCrop crop;
+    ScrollCaptureMode mode{ScrollCaptureMode::wheel_guided};
   };
   std::optional<ScrollStitcher> scroll_stitcher_;
   FrameCrop scroll_crop_{};

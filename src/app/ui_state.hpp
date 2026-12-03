@@ -366,7 +366,10 @@ struct MediaUi {
   Rect region_confirm_hit{};
   Rect region_cancel_hit{};
   bool scroll_active{false};
+  bool scroll_passive{false};
   std::optional<std::pair<std::uint64_t, std::uint64_t>> scroll_sample_after;
+  std::optional<std::pair<std::uint64_t, std::uint64_t>> scroll_last_submitted;
+  std::chrono::steady_clock::time_point scroll_next_sample_at{};
   ImVec2 region_start{};
   ImVec2 region_end{};
   Rect displayed_video_rect{};
@@ -624,6 +627,14 @@ inline void clear_saved_region(MediaUi& media) {
 inline void set_media_notice(MediaUi& media, std::string text, bool error) {
   media.media_message = std::move(text);
   media.media_is_error = error;
+}
+
+inline void clear_scroll_ui(MediaUi& media) noexcept {
+  media.scroll_active = false;
+  media.scroll_passive = false;
+  media.scroll_sample_after.reset();
+  media.scroll_last_submitted.reset();
+  media.scroll_next_sample_at = {};
 }
 
 }  // namespace kvmux

@@ -75,6 +75,8 @@ const char* stitch_result_name(StitchResult result) {
       return "started";
     case StitchResult::appended:
       return "appended";
+    case StitchResult::settling:
+      return "settling";
     case StitchResult::unchanged:
       return "unchanged";
     case StitchResult::bad_match:
@@ -713,15 +715,18 @@ bool Recording::snapshot(const VideoFrame& input,
       shown.y);
   return true;
 }
-bool Recording::start_scroll(const VideoFrame& input, FrameCrop crop) {
+bool Recording::start_scroll(const VideoFrame& input, FrameCrop crop,
+                             ScrollCaptureMode mode) {
   const unsigned source_width =
       input.frame ? static_cast<unsigned>(input.frame->width) : 0;
   const unsigned source_height =
       input.frame ? static_cast<unsigned>(input.frame->height) : 0;
   spdlog::debug(
-      "scroll start request: crop={}x{}+{},{} source={}x{} format={} range={}",
-      crop.width, crop.height, crop.x, crop.y, source_width, source_height,
-      pixel_format_name(input), range_name(input.color_range));
+      "scroll start request: mode={} crop={}x{}+{},{} source={}x{} format={} "
+      "range={}",
+      scroll_mode_name(mode), crop.width, crop.height, crop.x, crop.y,
+      source_width, source_height, pixel_format_name(input),
+      range_name(input.color_range));
   const auto reject = [this](const char* message) {
     {
       std::lock_guard lock(mutex_);
@@ -744,18 +749,22 @@ bool Recording::start_scroll(const VideoFrame& input, FrameCrop crop) {
       busy = scroll_state_name(status_.scroll_state);
     } else {
       status_.scroll_state = ScrollCaptureState::starting;
+      status_.scroll_mode = mode;
+      status_.scroll_tracking = ScrollTrackingState::waiting;
+      status_.scroll_appends = 0;
       status_.scroll_error.clear();
       status_.last_scroll_path.clear();
       status_.scroll_width = status_.scroll_height = 0;
-      scroll_start_ = ScrollRequest{input, crop};
+      scroll_start_ = ScrollRequest{input, crop, mode};
     }
   }
   if (busy) {
     spdlog::debug("scroll start: result=rejected error=busy state={}", busy);
     return false;
   }
-  spdlog::debug("scroll state: starting crop={}x{}+{},{}", crop.width,
-                crop.height, crop.x, crop.y);
+  spdlog::debug("scroll state: starting mode={} crop={}x{}+{},{}",
+                scroll_mode_name(mode), crop.width, crop.height, crop.x,
+                crop.y);
   ensure_worker();
   wake_.notify_one();
   return true;
@@ -962,13 +971,17 @@ void Recording::worker() {
       {
         std::lock_guard lock(mutex_);
         status_.scroll_state = ScrollCaptureState::idle;
+        status_.scroll_tracking = ScrollTrackingState::waiting;
+        status_.scroll_appends = 0;
       }
       spdlog::debug("scroll state: idle reason=cancel");
     }
     if (scroll_begin) {
       auto pixels =
           crop_rgb(scroll_begin->frame, scroll_begin->crop, scroll_convert);
-      scroll_stitcher_.emplace();
+      ScrollStitcherConfig stitch_config;
+      stitch_config.mode = scroll_begin->mode;
+      scroll_stitcher_.emplace(stitch_config);
       scroll_crop_ = scroll_begin->crop;
       scroll_sequence_ = 1;
       StitchUpdate update{StitchResult::invalid, 0};
@@ -983,6 +996,9 @@ void Recording::worker() {
         std::lock_guard lock(mutex_);
         if (update.result == StitchResult::started) {
           status_.scroll_state = ScrollCaptureState::capturing;
+          status_.scroll_mode = scroll_begin->mode;
+          status_.scroll_tracking = ScrollTrackingState::waiting;
+          status_.scroll_appends = 0;
           status_.scroll_width = scroll_begin->crop.width;
           status_.scroll_height = scroll_begin->crop.height;
           capturing = true;
@@ -997,7 +1013,8 @@ void Recording::worker() {
         }
       }
       if (capturing) {
-        spdlog::debug("scroll state: capturing size={}x{}",
+        spdlog::debug("scroll state: capturing mode={} size={}x{}",
+                      scroll_mode_name(scroll_begin->mode),
                       scroll_begin->crop.width, scroll_begin->crop.height);
       } else {
         spdlog::debug("scroll state: failed error={}", error);
@@ -1017,28 +1034,69 @@ void Recording::worker() {
         std::lock_guard lock(mutex_);
         if (scroll_stitcher_) height = scroll_stitcher_->height();
         status_.scroll_height = height;
-        if (update.result == StitchResult::size_limit) {
-          status_.scroll_state = ScrollCaptureState::failed;
-          status_.scroll_error = "Scrolling screenshot reached its size limit.";
-          limited = true;
+        switch (update.result) {
+          case StitchResult::appended:
+            status_.scroll_tracking = ScrollTrackingState::appended;
+            ++status_.scroll_appends;
+            break;
+          case StitchResult::settling:
+            status_.scroll_tracking = ScrollTrackingState::settling;
+            break;
+          case StitchResult::reverse:
+            status_.scroll_tracking = ScrollTrackingState::reverse;
+            break;
+          case StitchResult::bad_match:
+            status_.scroll_tracking = ScrollTrackingState::overlap_lost;
+            break;
+          case StitchResult::unchanged:
+            status_.scroll_tracking = status_.scroll_appends == 0
+                                          ? ScrollTrackingState::waiting
+                                          : ScrollTrackingState::appended;
+            break;
+          case StitchResult::size_limit:
+            status_.scroll_state = ScrollCaptureState::failed;
+            status_.scroll_error =
+                "Scrolling screenshot reached its size limit.";
+            limited = true;
+            break;
+          case StitchResult::started:
+          case StitchResult::stale:
+          case StitchResult::invalid:
+            break;
         }
       }
       spdlog::debug(
           "scroll sample: result={} offset={} sequence={} size={}x{}",
           pixels.empty() ? "empty-crop" : stitch_result_name(update.result),
           update.displacement, sequence, scroll_crop_.width, height);
-      if (limited)
+      if (limited) {
+        scroll_stitcher_.reset();
         spdlog::debug(
             "scroll state: failed error=Scrolling screenshot reached its "
             "size limit.");
+      }
     }
     if (scroll_finish && scroll_stitcher_) {
+      const auto flushed = scroll_stitcher_->flush_pending();
+      const unsigned width = scroll_stitcher_->width();
+      const unsigned height = scroll_stitcher_->height();
+      if (flushed.result == StitchResult::appended) {
+        {
+          std::lock_guard lock(mutex_);
+          status_.scroll_height = height;
+          status_.scroll_tracking = ScrollTrackingState::appended;
+          ++status_.scroll_appends;
+        }
+        spdlog::debug("scroll flush: result=appended offset={} size={}x{}",
+                      flushed.displacement, width, height);
+      } else if (flushed.result == StitchResult::size_limit) {
+        spdlog::debug("scroll flush: result=size-limit size={}x{}", width,
+                      height);
+      }
       const auto dir = downloads_directory();
       std::error_code ec;
       std::filesystem::create_directories(dir, ec);
       const auto path = timestamped(dir, ".jpeg");
-      const unsigned width = scroll_stitcher_->width();
-      const unsigned height = scroll_stitcher_->height();
       const bool ok = !ec && write_rgb_jpeg(scroll_stitcher_->pixels(), width,
                                             height, path);
       const std::string failure =

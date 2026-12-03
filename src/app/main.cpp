@@ -567,8 +567,7 @@ int main(int argc, char** argv) {
     (void)recording.stop();
     if (ui.media.scroll_active) {
       recording.cancel_scroll("session-rebuild");
-      ui.media.scroll_active = false;
-      ui.media.scroll_sample_after.reset();
+      clear_scroll_ui(ui.media);
     }
     close_second();
     retire_session();
@@ -736,8 +735,7 @@ int main(int argc, char** argv) {
     (void)recording.stop();
     if (ui.media.scroll_active) {
       recording.cancel_scroll("share-start");
-      ui.media.scroll_active = false;
-      ui.media.scroll_sample_after.reset();
+      clear_scroll_ui(ui.media);
     }
     close_second();
     share_resume = {};
@@ -1208,12 +1206,27 @@ int main(int argc, char** argv) {
     if (current_frame &&
         current_frame->generation != session->snapshot().capture.generation)
       current_frame.reset();
-    if (ui.media.scroll_active && ui.media.scroll_sample_after &&
-        current_frame &&
-        current_frame->generation == ui.media.scroll_sample_after->first &&
-        current_frame->sequence > ui.media.scroll_sample_after->second) {
-      if (recording.sample_scroll(*current_frame))
-        ui.media.scroll_sample_after.reset();
+    if (ui.media.scroll_active && current_frame) {
+      if (ui.media.scroll_passive) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto id =
+            std::pair{current_frame->generation, current_frame->sequence};
+        if (id != ui.media.scroll_last_submitted &&
+            now >= ui.media.scroll_next_sample_at) {
+          if (recording.sample_scroll(*current_frame)) {
+            ui.media.scroll_last_submitted = id;
+            ui.media.scroll_next_sample_at =
+                now + std::chrono::milliseconds(33);
+          }
+        }
+      } else if (ui.media.scroll_sample_after &&
+                 current_frame->generation ==
+                     ui.media.scroll_sample_after->first &&
+                 current_frame->sequence >
+                     ui.media.scroll_sample_after->second) {
+        if (recording.sample_scroll(*current_frame))
+          ui.media.scroll_sample_after.reset();
+      }
     }
     if (current_frame) {
       const auto decision =
@@ -1235,11 +1248,12 @@ int main(int argc, char** argv) {
     }
     const auto snapshot = session->snapshot();
     if (ui.media.scroll_active &&
-        (!snapshot.video_fresh || snapshot.input_state == InputState::fault)) {
+        (!snapshot.video_fresh ||
+         (!ui.media.scroll_passive &&
+          snapshot.input_state == InputState::fault))) {
       recording.cancel_scroll(!snapshot.video_fresh ? "stale-video"
                                                     : "input-fault");
-      ui.media.scroll_active = false;
-      ui.media.scroll_sample_after.reset();
+      clear_scroll_ui(ui.media);
     }
     if (current_frame && snapshot.video_fresh &&
         current_frame->generation == snapshot.capture.generation &&
