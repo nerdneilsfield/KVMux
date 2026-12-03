@@ -79,8 +79,6 @@ class ScrollStitcher {
   std::vector<std::uint64_t> last_seen_vgrad_prefix_;
   std::uint32_t num_strips_{1};
   std::uint32_t coarse_width_{};
-  std::uint32_t coarse_height_{};
-  std::uint32_t coarse_vstep_{1};
   std::uint32_t stable_frames_{};
   std::vector<std::uint8_t> pending_rgb_;
   std::uint32_t pending_displacement_{};

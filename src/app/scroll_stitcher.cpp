@@ -17,9 +17,9 @@ constexpr std::uint32_t kPassiveSettleFrames = 2;
 constexpr std::uint32_t kPassiveMinDisplacement = 2;
 constexpr double kPassiveUnchangedError = 0.0012;
 constexpr double kPassiveMaxError = 0.008;
-constexpr std::uint32_t kMaxSampledFineRows = 64;
-constexpr std::uint32_t kMaxSampledCoarseRows = 32;
-constexpr std::size_t kMaxForwardCoarsePeaks = 6;
+constexpr std::uint32_t kMaxSampledFineRows = 96;
+constexpr std::uint32_t kMaxSampledCoarseRows = 40;
+constexpr std::size_t kMaxForwardCoarsePeaks = 8;
 constexpr std::size_t kMaxReverseCoarsePeaks = 4;
 
 bool byte_count(std::uint32_t width, std::uint32_t height,
@@ -62,44 +62,81 @@ std::uint32_t strip_count_for_width(std::uint32_t width) noexcept {
   return width >= 80U ? 5U : (width >= 32U ? 3U : 1U);
 }
 
+std::uint32_t row_capped_diff(const std::uint8_t* row_a,
+                              const std::uint8_t* row_b, std::uint32_t x0,
+                              std::uint32_t x1) noexcept {
+  std::uint32_t row_sum = 0;
+  for (std::uint32_t x = x0; x < x1; ++x) {
+    row_sum += static_cast<std::uint32_t>(capped_diff(row_a[x], row_b[x]));
+  }
+  return row_sum;
+}
+
+template <std::uint32_t kMaxSamples>
+std::uint32_t fill_sampled_rows(
+    std::uint32_t rows, std::array<std::uint32_t, kMaxSamples>& out) noexcept {
+  if (rows <= kMaxSamples) {
+    for (std::uint32_t i = 0; i < rows; ++i) out[i] = i;
+    return rows;
+  }
+  for (std::uint32_t i = 0; i < kMaxSamples; ++i) {
+    const std::uint32_t lo = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(i) * rows) / kMaxSamples);
+    const std::uint32_t hi = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(i + 1U) * rows) / kMaxSamples);
+    const std::uint32_t span = hi - lo;
+    if (span <= 1U) {
+      out[i] = lo;
+    } else {
+      // Quadratic Weyl hash avoids linear aliasing with periodic row patterns.
+      const std::uint32_t hash =
+          static_cast<std::uint32_t>(i * i * 2654435761U + i * 2246822519U) >>
+          16U;
+      out[i] = lo + static_cast<std::uint32_t>(
+                        (static_cast<std::uint64_t>(hash) * span) >> 16U);
+    }
+  }
+  return kMaxSamples;
+}
+
 void build_coarse(std::span<const std::uint8_t> luma, std::uint32_t width,
-                  std::uint32_t coarse_w, std::uint32_t coarse_h,
-                  std::uint32_t vstep, std::vector<std::uint8_t>& out) {
-  out.resize(static_cast<std::size_t>(coarse_w) * coarse_h * 2U);
-  for (std::uint32_t cy = 0; cy < coarse_h; ++cy) {
-    const std::uint32_t y0 = cy * vstep;
-    const std::uint32_t y1 = y0 + vstep;
+                  std::uint32_t coarse_w, std::uint32_t height,
+                  std::vector<std::uint8_t>& out) {
+  out.resize(static_cast<std::size_t>(coarse_w) * height * 2U);
+  std::array<std::uint32_t, 65> bx{};
+  for (std::uint32_t cx = 0; cx <= coarse_w; ++cx) {
+    bx[cx] = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(cx) * width) / coarse_w);
+  }
+  for (std::uint32_t y = 0; y < height; ++y) {
+    const std::uint8_t* row = luma.data() + static_cast<std::size_t>(y) * width;
+    std::uint8_t* dst =
+        out.data() + static_cast<std::size_t>(y) * coarse_w * 2U;
     for (std::uint32_t cx = 0; cx < coarse_w; ++cx) {
-      const auto x0 = static_cast<std::uint32_t>(
-          (static_cast<std::uint64_t>(cx) * width) / coarse_w);
-      const auto x1 = static_cast<std::uint32_t>(
-          (static_cast<std::uint64_t>(cx + 1U) * width) / coarse_w);
-      std::uint32_t sum = 0;
-      std::uint32_t count = 0;
-      for (std::uint32_t y = y0; y < y1; ++y) {
-        const std::uint8_t* row =
-            luma.data() + static_cast<std::size_t>(y) * width;
-        for (std::uint32_t x = x0; x < x1; ++x) {
-          sum += row[x];
-          ++count;
-        }
+      const std::size_t dst_idx = static_cast<std::size_t>(cx) * 2U;
+      const std::uint32_t x0 = bx[cx];
+      const std::uint32_t x1 = bx[cx + 1U];
+      const std::uint32_t count = x1 - x0;
+      if (count <= 1U) {
+        dst[dst_idx] = row[x0];
+        dst[dst_idx + 1U] = 128U;
+        continue;
       }
-      const auto mean = static_cast<std::uint8_t>((sum + count / 2U) / count);
-      std::uint32_t dev_sum = 0;
-      for (std::uint32_t y = y0; y < y1; ++y) {
-        const std::uint8_t* row =
-            luma.data() + static_cast<std::size_t>(y) * width;
-        for (std::uint32_t x = x0; x < x1; ++x) {
-          dev_sum += static_cast<std::uint32_t>(
-              std::abs(static_cast<int>(row[x]) - static_cast<int>(mean)));
-        }
-      }
-      const auto contrast = static_cast<std::uint8_t>(
-          std::min<std::uint32_t>(255U, (dev_sum * 2U + count / 2U) / count));
-      const std::size_t idx =
-          (static_cast<std::size_t>(cy) * coarse_w + cx) * 2U;
-      out[idx] = mean;
-      out[idx + 1U] = contrast;
+      const std::uint32_t xm = x0 + count / 2U;
+      const std::uint32_t cnt_l = xm - x0;
+      const std::uint32_t cnt_r = x1 - xm;
+      std::uint32_t sum_l = 0;
+      for (std::uint32_t x = x0; x < xm; ++x) sum_l += row[x];
+      std::uint32_t sum_r = 0;
+      for (std::uint32_t x = xm; x < x1; ++x) sum_r += row[x];
+      const auto mean =
+          static_cast<std::uint8_t>((sum_l + sum_r + count / 2U) / count);
+      const int mean_l = static_cast<int>((sum_l + cnt_l / 2U) / cnt_l);
+      const int mean_r = static_cast<int>((sum_r + cnt_r / 2U) / cnt_r);
+      const auto signed_grad = static_cast<std::uint8_t>(
+          std::clamp(128 + (mean_r - mean_l) / 2, 0, 255));
+      dst[dst_idx] = mean;
+      dst[dst_idx + 1U] = signed_grad;
     }
   }
 }
@@ -134,25 +171,13 @@ void build_vgrad_prefix(std::span<const std::uint8_t> luma, std::uint32_t width,
 double diff_zero(std::span<const std::uint8_t> a,
                  std::span<const std::uint8_t> b, std::uint32_t width,
                  std::uint32_t height) {
-  const std::uint32_t sample_count = std::min(height, kMaxSampledFineRows);
   std::uint64_t sum = 0;
-  for (std::uint32_t i = 0; i < sample_count; ++i) {
-    const std::uint32_t r =
-        sample_count == height
-            ? i
-            : static_cast<std::uint32_t>(
-                  (static_cast<std::uint64_t>(i) * (height - 1U)) /
-                  (sample_count - 1U));
+  for (std::uint32_t r = 0; r < height; ++r) {
     const std::size_t offset = static_cast<std::size_t>(r) * width;
-    std::uint32_t row_sum = 0;
-    for (std::uint32_t x = 0; x < width; ++x) {
-      row_sum +=
-          static_cast<std::uint32_t>(capped_diff(a[offset + x], b[offset + x]));
-    }
-    sum += row_sum;
+    sum += row_capped_diff(a.data() + offset, b.data() + offset, 0U, width);
   }
   const double denom =
-      static_cast<double>(sample_count) * static_cast<double>(width) * 255.0;
+      static_cast<double>(height) * static_cast<double>(width) * 255.0;
   return static_cast<double>(sum) / denom;
 }
 
@@ -167,7 +192,7 @@ OverlapScore score_overlap(std::span<const std::uint8_t> a,
                            std::span<const std::uint64_t> b_prefix,
                            std::uint32_t width, std::uint32_t height,
                            std::uint32_t num_strips, std::uint32_t displacement,
-                           bool reverse) {
+                           bool reverse, bool full_rows = false) {
   const std::uint32_t rows = height - displacement;
   if (rows < 2U) return {};
   const std::uint32_t a_row0 = reverse ? 0U : displacement;
@@ -208,7 +233,11 @@ OverlapScore score_overlap(std::span<const std::uint8_t> a,
   }
   if (textured_count == 0U) return {0.0, false};
 
-  const std::uint32_t sample_count = std::min(rows, kMaxSampledFineRows);
+  const bool use_all_rows = full_rows || rows <= kMaxSampledFineRows;
+  std::array<std::uint32_t, kMaxSampledFineRows> sampled_buf{};
+  const std::uint32_t sample_count =
+      use_all_rows ? rows
+                   : fill_sampled_rows<kMaxSampledFineRows>(rows, sampled_buf);
   std::array<double, 5> textured_err{};
   for (std::size_t ti = 0; ti < textured_count; ++ti) {
     const std::uint32_t s = textured_strips[ti];
@@ -216,22 +245,19 @@ OverlapScore score_overlap(std::span<const std::uint8_t> a,
     const std::uint32_t x1 = strip_x1[s];
     const std::uint32_t strip_w = x1 - x0;
     std::uint64_t err_sum = 0;
-    for (std::uint32_t i = 0; i < sample_count; ++i) {
-      const std::uint32_t r =
-          sample_count == rows
-              ? i
-              : static_cast<std::uint32_t>(
-                    (static_cast<std::uint64_t>(i) * (rows - 1U)) /
-                    (sample_count - 1U));
+    const auto accumulate_row = [&](std::uint32_t r) {
       const std::uint8_t* row_a =
           a.data() + static_cast<std::size_t>(a_row0 + r) * width;
       const std::uint8_t* row_b =
           b.data() + static_cast<std::size_t>(b_row0 + r) * width;
-      std::uint32_t row_err = 0;
-      for (std::uint32_t x = x0; x < x1; ++x) {
-        row_err += static_cast<std::uint32_t>(capped_diff(row_a[x], row_b[x]));
+      err_sum += row_capped_diff(row_a, row_b, x0, x1);
+    };
+    if (use_all_rows) {
+      for (std::uint32_t r = 0; r < rows; ++r) accumulate_row(r);
+    } else {
+      for (std::uint32_t i = 0; i < sample_count; ++i) {
+        accumulate_row(sampled_buf[i]);
       }
-      err_sum += row_err;
     }
     textured_err[ti] = static_cast<double>(err_sum) /
                        (static_cast<double>(sample_count) * strip_w * 255.0);
@@ -251,34 +277,22 @@ OverlapScore score_overlap(std::span<const std::uint8_t> a,
 }
 
 double coarse_error(std::span<const std::uint8_t> a,
-                    std::span<const std::uint8_t> b, std::uint32_t coarse_w,
-                    std::uint32_t coarse_h, std::uint32_t cd, bool reverse) {
-  const std::uint32_t rows = coarse_h - cd;
-  if (rows == 0U) return std::numeric_limits<double>::infinity();
+                    std::span<const std::uint8_t> b,
+                    std::uint32_t coarse_stride, std::uint32_t cd, bool reverse,
+                    std::span<const std::uint32_t> sampled_rows) {
+  if (sampled_rows.empty()) return std::numeric_limits<double>::infinity();
   const std::uint32_t a_row0 = reverse ? 0U : cd;
   const std::uint32_t b_row0 = reverse ? cd : 0U;
-  const std::size_t coarse_stride = static_cast<std::size_t>(coarse_w) * 2U;
-  const std::uint32_t sample_count = std::min(rows, kMaxSampledCoarseRows);
   std::uint64_t sum = 0;
-  for (std::uint32_t i = 0; i < sample_count; ++i) {
-    const std::uint32_t r =
-        sample_count == rows
-            ? i
-            : static_cast<std::uint32_t>(
-                  (static_cast<std::uint64_t>(i) * (rows - 1U)) /
-                  (sample_count - 1U));
+  for (const std::uint32_t r : sampled_rows) {
     const std::uint8_t* row_a =
         a.data() + static_cast<std::size_t>(a_row0 + r) * coarse_stride;
     const std::uint8_t* row_b =
         b.data() + static_cast<std::size_t>(b_row0 + r) * coarse_stride;
-    std::uint32_t row_sum = 0;
-    for (std::size_t x = 0; x < coarse_stride; ++x) {
-      row_sum += static_cast<std::uint32_t>(capped_diff(row_a[x], row_b[x]));
-    }
-    sum += row_sum;
+    sum += row_capped_diff(row_a, row_b, 0U, coarse_stride);
   }
   return static_cast<double>(sum) /
-         (static_cast<double>(sample_count) *
+         (static_cast<double>(sampled_rows.size()) *
           static_cast<double>(coarse_stride) * 255.0);
 }
 
@@ -304,7 +318,7 @@ std::vector<std::uint32_t> select_coarse_peaks(std::span<const double> errors,
     const bool suppressed = std::any_of(
         selected.begin(), selected.end(), [cd](std::uint32_t picked) {
           const std::uint32_t dist = cd > picked ? cd - picked : picked - cd;
-          return dist <= 2U;
+          return dist <= 1U;
         });
     if (suppressed) continue;
     selected.push_back(cd);
@@ -328,8 +342,7 @@ void ScrollStitcher::reset() noexcept {
   last_seen_luma_.clear();
   last_seen_vgrad_prefix_.clear();
   num_strips_ = 1;
-  coarse_width_ = coarse_height_ = 0;
-  coarse_vstep_ = 1;
+  coarse_width_ = 0;
   stable_frames_ = 0;
   pending_rgb_.clear();
   pending_displacement_ = 0;
@@ -398,8 +411,6 @@ StitchUpdate ScrollStitcher::commit_rows(
   anchor_luma_ = std::move(next_luma);
   anchor_coarse_ = std::move(next_coarse);
   anchor_vgrad_prefix_ = std::move(next_vgrad_prefix);
-  last_seen_luma_ = anchor_luma_;
-  last_seen_vgrad_prefix_ = anchor_vgrad_prefix_;
   stable_frames_ = 0;
   pending_rgb_.clear();
   pending_displacement_ = 0;
@@ -419,7 +430,7 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
 
   const OverlapScore motion_score = score_overlap(
       last_seen_luma_, last_seen_vgrad_prefix_, current_luma,
-      current_vgrad_prefix, width_, frame_height_, num_strips_, 0, false);
+      current_vgrad_prefix, width_, frame_height_, num_strips_, 0, false, true);
   const double motion_diff =
       motion_score.textured
           ? motion_score.error
@@ -434,7 +445,7 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
 
   const OverlapScore zero = score_overlap(
       anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
-      width_, frame_height_, num_strips_, 0, false);
+      width_, frame_height_, num_strips_, 0, false, true);
   const double zero_diff = zero.textured ? zero.error
                                          : diff_zero(anchor_luma_, current_luma,
                                                      width_, frame_height_);
@@ -445,30 +456,31 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
   }
 
   std::vector<std::uint8_t> current_coarse;
-  build_coarse(current_luma, width_, coarse_width_, coarse_height_,
-               coarse_vstep_, current_coarse);
+  build_coarse(current_luma, width_, coarse_width_, frame_height_,
+               current_coarse);
 
-  const std::uint32_t min_cd =
-      std::max<std::uint32_t>(1U, min_d / coarse_vstep_);
-  const std::uint32_t max_cd =
-      coarse_height_ > 1U
-          ? std::min(max_displacement / coarse_vstep_, coarse_height_ - 1U)
-          : 0U;
-
-  std::vector<double> coarse_fwd_err(static_cast<std::size_t>(max_cd) + 1U,
-                                     std::numeric_limits<double>::infinity());
-  std::vector<double> coarse_rev_err(static_cast<std::size_t>(max_cd) + 1U,
-                                     std::numeric_limits<double>::infinity());
-  for (std::uint32_t cd = min_cd; cd <= max_cd; ++cd) {
-    coarse_fwd_err[cd] = coarse_error(anchor_coarse_, current_coarse,
-                                      coarse_width_, coarse_height_, cd, false);
-    coarse_rev_err[cd] = coarse_error(anchor_coarse_, current_coarse,
-                                      coarse_width_, coarse_height_, cd, true);
+  const std::uint32_t coarse_stride = coarse_width_ * 2U;
+  std::vector<double> coarse_fwd_err(
+      static_cast<std::size_t>(max_displacement) + 1U,
+      std::numeric_limits<double>::infinity());
+  std::vector<double> coarse_rev_err(
+      static_cast<std::size_t>(max_displacement) + 1U,
+      std::numeric_limits<double>::infinity());
+  std::array<std::uint32_t, kMaxSampledCoarseRows> coarse_rows_buf{};
+  for (std::uint32_t d = min_d; d <= max_displacement; ++d) {
+    const std::uint32_t sample_count = fill_sampled_rows<kMaxSampledCoarseRows>(
+        frame_height_ - d, coarse_rows_buf);
+    const std::span<const std::uint32_t> sampled(coarse_rows_buf.data(),
+                                                 sample_count);
+    coarse_fwd_err[d] = coarse_error(anchor_coarse_, current_coarse,
+                                     coarse_stride, d, false, sampled);
+    coarse_rev_err[d] = coarse_error(anchor_coarse_, current_coarse,
+                                     coarse_stride, d, true, sampled);
   }
-  const auto fwd_peaks = select_coarse_peaks(coarse_fwd_err, min_cd, max_cd,
-                                             kMaxForwardCoarsePeaks);
-  const auto rev_peaks = select_coarse_peaks(coarse_rev_err, min_cd, max_cd,
-                                             kMaxReverseCoarsePeaks);
+  const auto fwd_peaks = select_coarse_peaks(
+      coarse_fwd_err, min_d, max_displacement, kMaxForwardCoarsePeaks);
+  const auto rev_peaks = select_coarse_peaks(
+      coarse_rev_err, min_d, max_displacement, kMaxReverseCoarsePeaks);
 
   std::vector<bool> eval_fwd(static_cast<std::size_t>(max_displacement) + 1U,
                              false);
@@ -480,9 +492,8 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
     eval_rev[d] = true;
   }
   const auto mark_band = [&](std::vector<bool>& mask, std::uint32_t cd) {
-    const std::uint32_t center = cd * coarse_vstep_;
-    const std::uint32_t lo = center > 1U ? std::max(min_d, center - 1U) : min_d;
-    const std::uint32_t hi = std::min(max_displacement, center + 1U);
+    const std::uint32_t lo = cd > 1U ? std::max(min_d, cd - 1U) : min_d;
+    const std::uint32_t hi = std::min(max_displacement, cd + 1U);
     for (std::uint32_t d = lo; d <= hi; ++d) mask[d] = true;
   };
   for (const std::uint32_t cd : fwd_peaks) mark_band(eval_fwd, cd);
@@ -536,6 +547,27 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
     }
   }
 
+  if (has_best_fwd && best_fwd.error <= kPassiveMaxError &&
+      frame_height_ - best_fwd.d > kMaxSampledFineRows) {
+    const OverlapScore full = score_overlap(
+        anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
+        width_, frame_height_, num_strips_, best_fwd.d, false, true);
+    if (full.textured)
+      best_fwd.error = full.error;
+    else
+      has_best_fwd = false;
+  }
+  if (has_best_rev && best_rev.error <= kPassiveMaxError &&
+      frame_height_ - best_rev.d > kMaxSampledFineRows) {
+    const OverlapScore full = score_overlap(
+        anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
+        width_, frame_height_, num_strips_, best_rev.d, true, true);
+    if (full.textured)
+      best_rev.error = full.error;
+    else
+      has_best_rev = false;
+  }
+
   const bool rev_valid =
       has_best_rev && best_rev.error <= kPassiveMaxError &&
       best_rev.error < 0.45 * zero_diff &&
@@ -544,6 +576,20 @@ StitchUpdate ScrollStitcher::add_passive(std::span<const std::uint8_t> rgb,
     pending_rgb_.clear();
     pending_displacement_ = 0;
     return {StitchResult::reverse, best_rev.d};
+  }
+
+  if (has_best_fwd && has_second_fwd && best_fwd.error <= kPassiveMaxError &&
+      best_fwd.error < 0.45 * zero_diff &&
+      (!has_best_rev || best_fwd.error < 0.55 * best_rev.error) &&
+      best_fwd.error >= 0.55 * second_fwd.error &&
+      frame_height_ - second_fwd.d > kMaxSampledFineRows) {
+    const OverlapScore full_second = score_overlap(
+        anchor_luma_, anchor_vgrad_prefix_, current_luma, current_vgrad_prefix,
+        width_, frame_height_, num_strips_, second_fwd.d, false, true);
+    if (full_second.textured)
+      second_fwd.error = full_second.error;
+    else
+      has_second_fwd = false;
   }
 
   const bool fwd_valid =
@@ -585,7 +631,6 @@ StitchUpdate ScrollStitcher::flush_pending() {
   std::vector<std::uint8_t> rgb = std::move(pending_rgb_);
   pending_rgb_.clear();
   pending_displacement_ = 0;
-  stable_frames_ = 0;
   if (!append_output_rows(rgb, displacement))
     return {StitchResult::size_limit, 0};
   return {StitchResult::appended, displacement};
@@ -619,10 +664,7 @@ StitchUpdate ScrollStitcher::add(std::span<const std::uint8_t> rgb,
       build_vgrad_prefix(anchor_luma_, width, height, num_strips_,
                          anchor_vgrad_prefix_);
       coarse_width_ = std::min(width, 64U);
-      coarse_vstep_ = height >= 128U ? 2U : 1U;
-      coarse_height_ = height / coarse_vstep_;
-      build_coarse(anchor_luma_, width, coarse_width_, coarse_height_,
-                   coarse_vstep_, anchor_coarse_);
+      build_coarse(anchor_luma_, width, coarse_width_, height, anchor_coarse_);
       last_seen_luma_ = anchor_luma_;
       last_seen_vgrad_prefix_ = anchor_vgrad_prefix_;
       stable_frames_ = 0;

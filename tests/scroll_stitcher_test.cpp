@@ -151,6 +151,53 @@ std::vector<std::uint8_t> antisymmetric_pairs_page(std::uint32_t width,
   return result;
 }
 
+std::vector<std::uint8_t> thin_lines_page(std::uint32_t width,
+                                          std::uint32_t first,
+                                          std::uint32_t rows) {
+  std::vector<std::uint8_t> rgb(static_cast<std::size_t>(width) * rows * 3U,
+                                245);
+  for (std::uint32_t ly = 0; ly < rows; ++ly) {
+    const std::uint32_t y = first + ly;
+    if ((y % 16U) == 6U || (y % 16U) == 7U) {
+      const std::uint32_t blk = y / 16U;
+      const std::uint32_t h = (blk * 2654435761U) ^ (blk >> 3U);
+      const std::uint32_t len = std::min<std::uint32_t>(width / 3U, 120U);
+      const std::uint32_t x0 = 16U + (h % (width - len - 32U));
+      for (std::uint32_t x = x0; x < x0 + len; ++x) {
+        const std::size_t idx = (static_cast<std::size_t>(ly) * width + x) * 3U;
+        rgb[idx] = 20;
+        rgb[idx + 1U] = 20;
+        rgb[idx + 2U] = 20;
+      }
+    }
+  }
+  return rgb;
+}
+
+std::vector<std::uint8_t> signed_pairs_page(std::uint32_t width,
+                                            std::uint32_t first,
+                                            std::uint32_t rows) {
+  std::vector<std::uint8_t> rgb(static_cast<std::size_t>(width) * rows * 3U);
+  for (std::uint32_t ly = 0; ly < rows; ++ly) {
+    const std::uint32_t gy = first + ly;
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const std::uint32_t bx = x / 2U;
+      std::uint32_t h = (gy * 2654435761U) ^ (bx * 2246822519U);
+      h ^= h >> 13U;
+      h *= 1274126177U;
+      h ^= h >> 16U;
+      const bool flip = (h & 1U) != 0U;
+      const std::uint8_t px =
+          ((x & 1U) == 0U) ? (flip ? 223 : 32) : (flip ? 32 : 223);
+      const std::size_t idx = (static_cast<std::size_t>(ly) * width + x) * 3U;
+      rgb[idx] = px;
+      rgb[idx + 1U] = px;
+      rgb[idx + 2U] = px;
+    }
+  }
+  return rgb;
+}
+
 bool check(bool value, const char* text) {
   if (!value) std::cerr << text << '\n';
   return value;
@@ -455,6 +502,93 @@ int main() {
                                           passive.pixels().end()) ==
                     antisymmetric_pairs_page(kAntiWidth, 0U, kHeight + 60U),
                 "passive antisymmetric pixels");
+  }
+
+  // 10. Sparse periodic thin lines do not alias at d=0 or coarse/fine steps.
+  for (const std::uint32_t thin_w : {640U, 1920U}) {
+    constexpr std::uint32_t kThinHeight = 1010U;
+    ScrollStitcher passive(passive_cfg);
+    ok &= check(passive.add(thin_lines_page(thin_w, 0U, kThinHeight), thin_w,
+                            kThinHeight, 1)
+                        .result == StitchResult::started,
+                "passive thin-lines start");
+    auto shifted4 = thin_lines_page(thin_w, 4U, kThinHeight);
+    auto u1 = passive.add(shifted4, thin_w, kThinHeight, 2);
+    auto u2 = passive.add(shifted4, thin_w, kThinHeight, 3);
+    auto u3 = passive.add(shifted4, thin_w, kThinHeight, 4);
+    ok &= check(u1.result == StitchResult::settling && u1.displacement == 4U,
+                "passive thin-lines +4 s1");
+    ok &= check(u2.result == StitchResult::settling && u2.displacement == 4U,
+                "passive thin-lines +4 s2");
+    ok &= check(u3.result == StitchResult::appended && u3.displacement == 4U,
+                "passive thin-lines +4 appended");
+    ok &= check(passive.height() == kThinHeight + 4U,
+                "passive thin-lines +4 height");
+    ok &= check(std::vector<std::uint8_t>(passive.pixels().begin(),
+                                          passive.pixels().end()) ==
+                    thin_lines_page(thin_w, 0U, kThinHeight + 4U),
+                "passive thin-lines +4 pixels");
+  }
+  {
+    constexpr std::uint32_t kThinWidth = 1920U;
+    constexpr std::uint32_t kThinHeight = 1010U;
+    ScrollStitcher passive(passive_cfg);
+    ok &= check(passive.add(thin_lines_page(kThinWidth, 0U, kThinHeight),
+                            kThinWidth, kThinHeight, 1)
+                        .result == StitchResult::started,
+                "passive thin-lines +60 start");
+    auto u = passive.add(thin_lines_page(kThinWidth, 60U, kThinHeight),
+                         kThinWidth, kThinHeight, 2);
+    ok &= check(u.result == StitchResult::settling && u.displacement == 60U,
+                "passive thin-lines +60 settling");
+  }
+
+  // 11. Full vertical coarse resolution + 8 forward peaks recover odd shifts.
+  {
+    constexpr std::uint32_t kTexWidth = 320U;
+    constexpr std::uint32_t kTexHeight = 240U;
+    ScrollStitcher passive(passive_cfg);
+    ok &= check(passive.add(textured_page(kTexWidth, 5U, kTexHeight), kTexWidth,
+                            kTexHeight, 1)
+                        .result == StitchResult::started,
+                "passive textured +19 start");
+    auto moved = textured_page(kTexWidth, 24U, kTexHeight);
+    auto u1 = passive.add(moved, kTexWidth, kTexHeight, 2);
+    auto u2 = passive.add(moved, kTexWidth, kTexHeight, 3);
+    auto u3 = passive.add(moved, kTexWidth, kTexHeight, 4);
+    ok &= check(u1.result == StitchResult::settling && u1.displacement == 19U,
+                "passive textured +19 s1");
+    ok &= check(u2.result == StitchResult::settling && u2.displacement == 19U,
+                "passive textured +19 s2");
+    ok &= check(u3.result == StitchResult::appended && u3.displacement == 19U,
+                "passive textured +19 appended");
+    ok &= check(passive.height() == kTexHeight + 19U,
+                "passive textured +19 height");
+    ok &= check(std::vector<std::uint8_t>(passive.pixels().begin(),
+                                          passive.pixels().end()) ==
+                    textured_page(kTexWidth, 5U, kTexHeight + 19U),
+                "passive textured +19 pixels");
+  }
+
+  // 12. Fixed-contrast polarity flips (32,223) vs (223,32) preserve coarse
+  // signal.
+  {
+    constexpr std::uint32_t kSignedWidth = 128U;
+    ScrollStitcher passive(passive_cfg);
+    ok &= check(passive.add(signed_pairs_page(kSignedWidth, 0U, kHeight),
+                            kSignedWidth, kHeight, 1)
+                        .result == StitchResult::started,
+                "passive signed-pairs start");
+    auto u = passive.add(signed_pairs_page(kSignedWidth, 60U, kHeight),
+                         kSignedWidth, kHeight, 2);
+    ok &= check(u.result == StitchResult::appended && u.displacement == 60U,
+                "passive signed-pairs appended 60");
+    ok &=
+        check(passive.height() == kHeight + 60U, "passive signed-pairs height");
+    ok &= check(std::vector<std::uint8_t>(passive.pixels().begin(),
+                                          passive.pixels().end()) ==
+                    signed_pairs_page(kSignedWidth, 0U, kHeight + 60U),
+                "passive signed-pairs pixels");
   }
 
   return ok ? 0 : 1;
