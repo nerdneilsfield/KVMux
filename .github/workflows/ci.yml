@@ -1,6 +1,13 @@
-# Normal CI is disabled; only the Release workflow runs. Uncomment to restore.
+# Normal CI is disabled; only the Release workflow runs. Uncomment below and
+# remove this no-op stub to restore.
+name: CI
+on: workflow_dispatch
+jobs:
+  noop:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: ":"
 
-# name: CI
 # # Manual only: a full run takes longer than 5 minutes (sanitizers ~6, macOS ~5).
 # # Restore automatic runs by uncommenting the triggers below.
 # # on: [push, pull_request]

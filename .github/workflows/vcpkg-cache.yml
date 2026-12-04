@@ -1,6 +1,13 @@
-# Disabled; only the Release workflow runs. Uncomment to restore.
+# Disabled; only the Release workflow runs. Uncomment below and remove this
+# no-op stub to restore.
+name: vcpkg cache
+on: workflow_dispatch
+jobs:
+  noop:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: ":"
 
-# name: vcpkg cache
 # # Tag runs can only restore caches saved on the default branch. Rebuild the
 # # Windows vcpkg binary cache on master whenever the manifest changes, so a
 # # release tag does not have to build FFmpeg, x264 and x265 from source.
