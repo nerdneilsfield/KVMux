@@ -128,15 +128,20 @@ struct ShareHost {
     };
     if (capture) {
       const auto snapshot = capture->snapshot();
-      line("Capture", capture_state_label(snapshot.state), snapshot.error);
+      line("Capture", capture_state_label(snapshot.state),
+           snapshot.error.empty() ? mode_text(snapshot.actual_mode)
+                                  : snapshot.error);
     }
     if (sink) {
       const auto snapshot = sink->snapshot();
       line("Control", control_state_label(snapshot.state), snapshot.error);
     }
-    if (capture)
-      line("Media", relay::media_reason_name(server->snapshot().last_reason),
-           {});
+    if (capture) {
+      const auto media = server->snapshot();
+      line("Media", relay::media_reason_name(media.last_reason), {});
+      if (!media.encoder_diagnostic.empty())
+        text += "\nEncoder: " + media.encoder_diagnostic;
+    }
     return text;
   }
 };

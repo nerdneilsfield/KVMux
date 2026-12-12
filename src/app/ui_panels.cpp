@@ -722,9 +722,7 @@ void append_connections(UiState& ui, const SessionView& view,
     show_port_error(form.video_port, "Video port");
     if (ImGui::BeginCombo("Decode",
                           decoder_backend_label(config.decoder_backend))) {
-      for (const auto backend :
-           {CodecBackend::automatic, CodecBackend::videotoolbox,
-            CodecBackend::ffmpeg_software}) {
+      for (const auto backend : decoder_backends()) {
         if (ImGui::Selectable(decoder_backend_label(backend),
                               config.decoder_backend == backend))
           config.decoder_backend = backend;

@@ -100,10 +100,17 @@ class FfmpegDecoder final : public VideoDecoder {
     config_ = config;
     const auto codec_id =
         config.codec == VideoCodec::h264 ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC;
-    const auto* codec = avcodec_find_decoder(codec_id);
+    // JetPack's FFmpeg plugin performs its own NVDEC readback.
+    const bool jetson = backend_ == CodecBackend::nvv4l2;
+    if (jetson)
+      device_name_ = config.codec == VideoCodec::h264 ? "h264_nvv4l2dec"
+                                                      : "hevc_nvv4l2dec";
+    const auto* codec = jetson
+                            ? avcodec_find_decoder_by_name(device_name_.c_str())
+                            : avcodec_find_decoder(codec_id);
     if (!codec)
       return {CodecStatus::unsupported,
-              "FFmpeg requested H.26x decoder unavailable"};
+              device_name_ + " H.26x decoder unavailable"};
     context_ = avcodec_alloc_context3(codec);
     if (!context_) return failure("allocate HEVC decoder");
     context_->thread_count = 1;
@@ -115,8 +122,8 @@ class FfmpegDecoder final : public VideoDecoder {
                               const AVPixelFormat* formats) {
       const auto* self = static_cast<FfmpegDecoder*>(ctx->opaque);
       for (; *formats != AV_PIX_FMT_NONE; ++formats) {
-        if (self->backend_ == CodecBackend::videotoolbox) {
-          if (*formats == AV_PIX_FMT_VIDEOTOOLBOX) return *formats;
+        if (self->hardware_format_ != AV_PIX_FMT_NONE) {
+          if (*formats == self->hardware_format_) return *formats;
         } else {
           const auto* desc = av_pix_fmt_desc_get(*formats);
           if (desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *formats;
@@ -125,26 +132,39 @@ class FfmpegDecoder final : public VideoDecoder {
       return AV_PIX_FMT_NONE;  // Explicit hardware never falls back to
                                // software.
     };
-    if (backend_ == CodecBackend::videotoolbox) {
+    if (!jetson && backend_ != CodecBackend::ffmpeg_software) {
+      auto device =
+          backend_ == CodecBackend::videotoolbox ? AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+          : backend_ == CodecBackend::d3d11va    ? AV_HWDEVICE_TYPE_D3D11VA
+          : backend_ == CodecBackend::cuda       ? AV_HWDEVICE_TYPE_CUDA
+                                                 : AV_HWDEVICE_TYPE_VAAPI;
+      device_name_ = av_hwdevice_get_type_name(device);
+      hardware_format_ = AV_PIX_FMT_NONE;
+      for (int i = 0; const auto* hw = avcodec_get_hw_config(codec, i); ++i) {
+        if (hw->device_type == device &&
+            (static_cast<unsigned>(hw->methods) &
+             AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) {
+          hardware_format_ = hw->pix_fmt;
+          break;
+        }
+      }
+      if (hardware_format_ == AV_PIX_FMT_NONE)
+        return {CodecStatus::unsupported,
+                device_name_ + " decoder unavailable"};
       const int result = av_hwdevice_ctx_create(&context_->hw_device_ctx,
-                                                AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
-                                                nullptr, nullptr, 0);
+                                                device, nullptr, nullptr, 0);
       if (result < 0) {
         shutdown();
         return {CodecStatus::unsupported,
-                "VideoToolbox device: " + av_error(result)};
+                device_name_ + " device: " + av_error(result)};
       }
-      context_->hwaccel_flags = 0;
     }
     const int result = avcodec_open2(context_, codec, nullptr);
     if (result < 0) {
       shutdown();
       return failure("open HEVC: " + av_error(result));
     }
-    diagnostic_ = backend_ == CodecBackend::videotoolbox
-                      ? "requested=videotoolbox output=unverified "
-                        "apple_session_hardware=unverified"
-                      : "requested=ffmpeg_software output=unverified";
+    diagnostic_ = "requested=" + device_name_ + " output=unverified";
     return {};
   }
   CodecResult reset() override {
@@ -161,7 +181,7 @@ class FfmpegDecoder final : public VideoDecoder {
     failed_ = false;
     hardware_active_ = false;
     next_token_ = 0;
-    diagnostic_ = "not configured";
+    diagnostic_.clear();
   }
   CodecResult submit(const EncodedAccessUnit& au) override {
     if (!context_ || failed_ || finishing_)
@@ -252,18 +272,20 @@ class FfmpegDecoder final : public VideoDecoder {
       return failure("HEVC output metadata, dimensions or integrity mismatch");
     }
     const auto meta = it->second;
-    if (backend_ == CodecBackend::videotoolbox) {
-      if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX || !frame->hw_frames_ctx) {
+    if (hardware_format_ != AV_PIX_FMT_NONE) {
+      if (frame->format != hardware_format_ || !frame->hw_frames_ctx) {
         failed_ = true;
-        return failure("VideoToolbox did not produce hardware-context frames");
+        return failure(device_name_ +
+                       " did not produce hardware-context frames");
       }
-      std::string hardware = "unverified";
+      std::string hardware =
+          backend_ == CodecBackend::videotoolbox ? "unverified" : "yes";
 #if KVMUX_HAS_VIDEOTOOLBOX
       // FFmpeg may keep its session private. Do not infer this property from
       // pixel format.
       const auto* vt =
           static_cast<const AVVideotoolboxContext*>(context_->hwaccel_context);
-      if (vt && vt->session) {
+      if (backend_ == CodecBackend::videotoolbox && vt && vt->session) {
         CFTypeRef value = nullptr;
         if (VTSessionCopyProperty(
                 vt->session,
@@ -292,14 +314,16 @@ class FfmpegDecoder final : public VideoDecoder {
         transferred = av_frame_copy_props(cpu.get(), frame.get());
       if (transferred < 0) {
         failed_ = true;
-        return failure("VideoToolbox CPU transfer: " + av_error(transferred));
+        return failure(device_name_ +
+                       " CPU transfer: " + av_error(transferred));
       }
       diagnostic_ =
-          "requested=videotoolbox output=videotoolbox_vld hw_frames_ctx=yes "
-          "cpu_transfer=" +
-          std::string(
-              av_get_pix_fmt_name(static_cast<AVPixelFormat>(cpu->format))) +
-          " apple_session_hardware=" + hardware;
+          "requested=" + device_name_ +
+          " output=" + av_get_pix_fmt_name(hardware_format_) +
+          " hw_frames_ctx=yes cpu_transfer=" +
+          av_get_pix_fmt_name(static_cast<AVPixelFormat>(cpu->format));
+      if (backend_ == CodecBackend::videotoolbox)
+        diagnostic_ += " apple_session_hardware=" + hardware;
       hardware_active_ = hardware == "yes";
       frame = std::move(cpu);
     } else {
@@ -308,10 +332,10 @@ class FfmpegDecoder final : public VideoDecoder {
       if (!desc || (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) ||
           frame->hw_frames_ctx) {
         failed_ = true;
-        return failure("software decoder returned non-CPU frame");
+        return failure(device_name_ + " returned non-CPU frame");
       }
-      diagnostic_ =
-          "requested=ffmpeg_software output=" + std::string(desc->name);
+      diagnostic_ = "requested=" + device_name_ + " output=" + desc->name;
+      hardware_active_ = backend_ == CodecBackend::nvv4l2;
     }
     pending_.erase(it);
     frame->pts = meta.pts;
@@ -356,6 +380,8 @@ class FfmpegDecoder final : public VideoDecoder {
     AVRational sar{};
   };
   CodecBackend backend_;
+  AVPixelFormat hardware_format_{AV_PIX_FMT_NONE};
+  std::string device_name_{"ffmpeg_software"};
   CodecConfig config_{};
   AVCodecContext* context_{};
   std::map<std::int64_t, Metadata> pending_;
@@ -370,10 +396,10 @@ std::unique_ptr<VideoDecoder> create_ffmpeg_decoder(CodecBackend backend,
                                                     std::string& error) {
   error.clear();
   if (backend != CodecBackend::videotoolbox &&
+      backend != CodecBackend::nvv4l2 && backend != CodecBackend::d3d11va &&
+      backend != CodecBackend::cuda && backend != CodecBackend::vaapi &&
       backend != CodecBackend::ffmpeg_software) {
-    error =
-        "FFmpeg decoder requires explicit videotoolbox or ffmpeg_software "
-        "backend";
+    error = "Unsupported FFmpeg decoder backend";
     return {};
   }
 #if !KVMUX_HAS_VIDEOTOOLBOX

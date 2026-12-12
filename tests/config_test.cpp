@@ -48,7 +48,8 @@ int main() {
     save_config(path, config);
     for (const auto backend :
          {CodecBackend::automatic, CodecBackend::videotoolbox,
-          CodecBackend::ffmpeg_software}) {
+          CodecBackend::nvv4l2, CodecBackend::d3d11va, CodecBackend::cuda,
+          CodecBackend::vaapi, CodecBackend::ffmpeg_software}) {
       config.decoder_backend = backend;
       save_config(path, config);
       const auto loaded = load_config(path);

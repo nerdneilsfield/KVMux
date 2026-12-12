@@ -78,6 +78,13 @@ struct RelayServer::Impl {
     std::uint64_t generation{};
     bool waiting_idr = true;
     bool poll_now{};
+    bool reported_output{};
+    auto report_encoder = [&] {
+      auto detail = codec->diagnostic().detail;
+      std::lock_guard lock(media_mutex);
+      if (generation == media_generation)
+        snapshot.encoder_diagnostic = std::move(detail);
+    };
     Clock::time_point next_source{};
     auto reset_codec = [&] {
       if (codec) {
@@ -124,8 +131,18 @@ struct RelayServer::Impl {
             settings.priority = options.priority;
             settings.bitrate = options.bitrate;
             settings.generation = generation;
+            // Some UVC modes advertise 240 Hz as 750012/3125. Keep the
+            // capture clock untouched and bound only the encoder time base.
+            if (settings.fps_numerator > 240ULL * settings.fps_denominator &&
+                settings.fps_numerator * 100ULL <=
+                    24001ULL * settings.fps_denominator) {
+              settings.fps_numerator = 240;
+              settings.fps_denominator = 1;
+            }
             auto result = codec->configure(settings);
             if (!result.ok()) throw std::runtime_error(result.message);
+            reported_output = false;
+            report_encoder();
           }
         }
         if (!generation) continue;
@@ -152,6 +169,10 @@ struct RelayServer::Impl {
             auto bytes = encode_annex_b(unit);
             if (bytes.empty())
               throw std::runtime_error("Invalid H.26x access unit");
+            if (!reported_output) {
+              report_encoder();
+              reported_output = true;
+            }
             waiting_idr = false;
             publish({options.codec, generation, unit.encoded_sequence, unit.idr,
                      std::move(bytes), unit.arrival});
@@ -187,8 +208,8 @@ struct RelayServer::Impl {
         if (input->format != AV_PIX_FMT_NV12 &&
             input->format != AV_PIX_FMT_YUV420P) {
           // Convert straight to the format the encoder consumes without a
-          // second copy: NV12 for Jetson, YUV420P for libx264/libx265.
-          const auto target = codec->backend() == CodecBackend::jetson_gstreamer
+          // second copy: NV12 for hardware, YUV420P for libx264/libx265.
+          const auto target = codec->backend() != CodecBackend::ffmpeg_software
                                   ? AV_PIX_FMT_NV12
                                   : AV_PIX_FMT_YUV420P;
           if (!converted || converted->format != target ||

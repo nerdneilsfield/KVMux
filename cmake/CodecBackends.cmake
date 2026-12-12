@@ -1,6 +1,6 @@
 # Compile-time availability only. Runtime factories validate hardware and plugins.
 set(KVMUX_JETSON_ENCODER "AUTO" CACHE STRING "Jetson GStreamer encoder: AUTO, ON, or OFF")
-set(KVMUX_VIDEOTOOLBOX "AUTO" CACHE STRING "VideoToolbox decoder: AUTO, ON, or OFF")
+set(KVMUX_VIDEOTOOLBOX "AUTO" CACHE STRING "VideoToolbox codecs: AUTO, ON, or OFF")
 foreach(option_name KVMUX_JETSON_ENCODER KVMUX_VIDEOTOOLBOX)
     set_property(CACHE ${option_name} PROPERTY STRINGS AUTO ON OFF)
     if(NOT "${${option_name}}" MATCHES "^(AUTO|ON|OFF)$")

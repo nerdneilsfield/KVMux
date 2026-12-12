@@ -14,9 +14,7 @@ int main() {
   config.width = 128;
   config.height = 128;
   auto software = create_video_encoder(CodecBackend::ffmpeg_software, error);
-  const bool software_available = bool(software);
-  if (software)
-    require(software->configure(config).ok(), "software encoder configures");
+  const bool software_available = software && software->configure(config).ok();
   auto encoder = create_video_encoder(CodecBackend::automatic, error);
   require(bool(encoder), "automatic encoder defers selection until configure");
   auto encoded = encoder->configure(config);
@@ -24,15 +22,15 @@ int main() {
   require(!create_video_encoder(CodecBackend::jetson_gstreamer, error) &&
               !error.empty(),
           "explicit unavailable encoder fails");
-  if (software_available) {
-    require(encoded.ok(), encoded.message);
-    require(encoder->backend() == CodecBackend::ffmpeg_software,
-            "automatic encoder selects CPU");
+#endif
+  if (software_available) require(encoded.ok(), encoded.message);
+  if (encoded.ok())
+    require(encoder->backend() != CodecBackend::automatic,
+            "automatic encoder resolves to a backend");
+  if (encoder->backend() == CodecBackend::ffmpeg_software &&
+      decoder_backends().size() > 2)
     require(encoder->diagnostic().detail.find("fallback") != std::string::npos,
             "encoder fallback reason reported");
-  } else
-    require(!encoded.ok(), "no available encoder fails clearly");
-#endif
   auto decoder = create_video_decoder(CodecBackend::automatic, error);
   require(bool(decoder), "automatic decoder created");
   auto decoded = decoder->configure(config);
@@ -41,12 +39,12 @@ int main() {
   require(!create_video_decoder(CodecBackend::videotoolbox, error) &&
               !error.empty(),
           "explicit unavailable decoder fails");
-  require(decoder->backend() == CodecBackend::ffmpeg_software,
-          "automatic decoder selects CPU");
-  require(decoder->diagnostic().detail.find("fallback") != std::string::npos,
-          "decoder fallback reason reported");
 #endif
-  require(!create_video_encoder(CodecBackend::videotoolbox, error),
+  if (decoder->backend() == CodecBackend::ffmpeg_software &&
+      decoder_backends().size() > 2)
+    require(decoder->diagnostic().detail.find("fallback") != std::string::npos,
+            "decoder fallback reason reported");
+  require(!create_video_encoder(CodecBackend::d3d11va, error),
           "unsupported explicit encoder fails");
   require(!create_video_decoder(CodecBackend::jetson_gstreamer, error),
           "unsupported explicit decoder fails");

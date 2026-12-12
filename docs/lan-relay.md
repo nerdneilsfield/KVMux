@@ -145,7 +145,16 @@ do not fall back. `--bitrate` sets the quality target in bits per second; the de
 Fallback does not promise a seamless codec switch during a running stream.
 Runtime errors still use the relay's recovery or reconnection path.
 
-CPU encoding requires an installed FFmpeg build with the `libx265` encoder.
+Share displays the active encoder after a video client connects. Remote
+shows the decoder and any fallback reason in **Diagnostics**.
+
+| Platform | Auto encoding | Auto decoding |
+| --- | --- | --- |
+| macOS | VideoToolbox | VideoToolbox |
+| Windows | Media Foundation hardware MFT | D3D11VA |
+| Linux | Jetson GStreamer when enabled, then NVENC and VAAPI | NVIDIA NVDEC via CUDA, then VAAPI. ARM64 tries JetPack NVV4L2 first. |
+
+CPU encoding requires FFmpeg with `libx264` for H.264 or `libx265` for H.265.
 KVMux does not download or install it automatically. If neither hardware nor
 CPU encoding is available, Auto reports an error. CPU encoding can be slower
 than capture; selecting it does not establish real-time performance.
@@ -237,8 +246,7 @@ To use both the capture card and the CH9329 on one relay (`kvmux-relay
    different control port sends a video-only Hello to the video fields and a
    control-only Hello to the control fields. Each relay must provide the requested
    capability. A combined relay accepts either request.
-4. Choose **Decode** for H.264/H.265: **Auto**, **VideoToolbox**, or **FFmpeg
-   software**. Auto tries hardware first, then falls back to CPU decoding if
+4. Choose **Auto**, a platform decoder, or **FFmpeg software** under **Decode**. Auto tries hardware first, then falls back to CPU decoding if
    hardware initialization fails. Diagnostics shows the actual backend and
    fallback reason. An explicit backend reports an error if unavailable; it
    does not fall back. This setting does not affect MJPEG.
@@ -247,7 +255,7 @@ To use both the capture card and the CH9329 on one relay (`kvmux-relay
    the video area to capture input. The Host key releases input locally.
 
 The relay selects the transmitted codec. The GUI's Decode setting only chooses
-its H.265 decoder; it does not change server encoding or bitrate. The choice is
+its H.264 or H.265 decoder; it does not change server encoding or bitrate. The choice is
 saved locally and takes effect on the next connection. Open **Diagnostics** to
 see the negotiated codec, actual decoder backend, hardware-active state,
 recovery count and decoder error. A selected backend is not proof that hardware

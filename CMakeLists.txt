@@ -64,6 +64,9 @@ add_library(kvmux_core STATIC
 )
 add_library(kvmux::core ALIAS kvmux_core)
 target_compile_definitions(kvmux_core PRIVATE
+    KVMUX_LINUX_ARM64=$<AND:$<PLATFORM_ID:Linux>,$<OR:$<STREQUAL:${CMAKE_SYSTEM_PROCESSOR},aarch64>,$<STREQUAL:${CMAKE_SYSTEM_PROCESSOR},arm64>>>
+    KVMUX_WINDOWS_CODECS=$<PLATFORM_ID:Windows>
+    KVMUX_LINUX_CODECS=$<PLATFORM_ID:Linux>
     KVMUX_HAS_JETSON_ENCODER=${KVMUX_HAS_JETSON_ENCODER}
     KVMUX_HAS_VIDEOTOOLBOX=${KVMUX_HAS_VIDEOTOOLBOX})
 if(KVMUX_HAS_JETSON_ENCODER)
@@ -169,6 +172,9 @@ if(KVMUX_ENABLE_SANITIZERS)
     target_compile_options(kvmux_core PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(kvmux_core PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
 endif()
+
+add_executable(kvmux-benchmark EXCLUDE_FROM_ALL tests/codec_benchmark.cpp)
+target_link_libraries(kvmux-benchmark PRIVATE kvmux::core)
 
 add_executable(kvmux-relay src/app/relay_main.cpp src/app/probe.cpp)
 target_link_libraries(kvmux-relay PRIVATE kvmux::capture)
@@ -434,6 +440,7 @@ if(WIN32)
             ${kvmux_runtime_dlls} "$<TARGET_FILE_DIR:kvmux-relay>"
         COMMAND_EXPAND_LISTS VERBATIM)
     add_dependencies(kvmux-relay kvmux_runtime)
+    add_dependencies(kvmux-benchmark kvmux_runtime)
     if(KVMUX_BUILD_GUI)
         add_dependencies(kvmux kvmux_runtime)
     endif()

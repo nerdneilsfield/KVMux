@@ -76,7 +76,8 @@ void print_help(std::ostream& out) {
          "59.94/29.97),\n"
          "then descending pixel area, width, height and fps; ties use first "
          "index.\n"
-         "The four --encoding choices require raw video. Auto tries Jetson, "
+         "The four --encoding choices require raw video. Auto tries platform "
+         "hardware, "
          "then software.\n"
          "Use --codec mjpeg for MJPEG pass-through; do not combine it with "
          "--encoding.\n"
@@ -292,13 +293,14 @@ int serve(int argc, char** argv) {
       spdlog::info(
           "UDP media cap={} bytes/s source-interval={} us feedback={} "
           "completed={} lost={} age={} capacity={} gap={} paced-bytes={} "
-          "reason={}",
+          "reason={} encoder={}",
           media.transport_bytes_per_second, media.admission_interval.count(),
           media.feedback_samples, media.feedback.received_frames,
           media.feedback.lost_frames, media.feedback.age_losses,
           media.feedback.capacity_losses, media.feedback.gap_losses,
           media.pacer.sent_bytes,
-          kvmux::relay::media_reason_name(media.last_reason));
+          kvmux::relay::media_reason_name(media.last_reason),
+          media.encoder_diagnostic);
       if (media.last_reason ==
           kvmux::relay::MediaReason::frame_exceeds_rate_budget)
         spdlog::warn(

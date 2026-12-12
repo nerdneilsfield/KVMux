@@ -219,6 +219,18 @@ inline const char* decoder_backend_label(CodecBackend backend) {
       return "VideoToolbox";
     case CodecBackend::ffmpeg_software:
       return "FFmpeg software";
+    case CodecBackend::d3d11va:
+      return "D3D11VA";
+    case CodecBackend::nvv4l2:
+      return "Jetson NVV4L2";
+    case CodecBackend::cuda:
+      return "CUDA";
+    case CodecBackend::vaapi:
+      return "VAAPI";
+    case CodecBackend::media_foundation:
+      return "Media Foundation";
+    case CodecBackend::nvenc:
+      return "NVENC";
     case CodecBackend::jetson_gstreamer:
       return "Jetson GStreamer";
   }

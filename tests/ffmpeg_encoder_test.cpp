@@ -3,6 +3,7 @@
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 #include "video/codec/ffmpeg_decoder.hpp"
 extern "C" {
@@ -40,12 +41,15 @@ kvmux::EncoderInput input(int n, bool nv12 = false) {
   return value;
 }
 }  // namespace
-void run_case(kvmux::VideoCodec codec, kvmux::EncodingPriority priority) {
+void run_case(kvmux::VideoCodec codec, kvmux::EncodingPriority priority,
+              bool automatic = false) {
   using namespace kvmux;
   std::string error;
-  auto encoder = create_ffmpeg_encoder(CodecBackend::ffmpeg_software, error);
+  auto encoder =
+      automatic ? create_video_encoder(CodecBackend::automatic, error)
+                : create_ffmpeg_encoder(CodecBackend::ffmpeg_software, error);
   const char* name = codec == VideoCodec::h264 ? "libx264" : "libx265";
-  if (!avcodec_find_encoder_by_name(name)) {
+  if (!automatic && !avcodec_find_encoder_by_name(name)) {
     require(!encoder || encoder->configure(CodecConfig{codec, priority, 64, 64,
                                                        60, 1, 8'000'000, 30, 7})
                                 .status == CodecStatus::unsupported,
@@ -129,10 +133,13 @@ void run_case(kvmux::VideoCodec codec, kvmux::EncodingPriority priority) {
                 units[i].encoded_sequence == i + 1,
             "encoder metadata matches input");
   }
-  require(!encoder->diagnostic().hardware_active &&
-              encoder->diagnostic().hardware_verified,
-          "verified CPU diagnostic");
-  auto decoder = create_ffmpeg_decoder(CodecBackend::ffmpeg_software, error);
+  if (!automatic)
+    require(!encoder->diagnostic().hardware_active &&
+                encoder->diagnostic().hardware_verified,
+            "verified CPU diagnostic");
+  auto decoder =
+      automatic ? create_video_decoder(CodecBackend::automatic, error)
+                : create_ffmpeg_decoder(CodecBackend::ffmpeg_software, error);
   require(bool(decoder), error);
   check(decoder->configure(config));
   std::size_t decoded = 0;
@@ -209,10 +216,14 @@ void run_case(kvmux::VideoCodec codec, kvmux::EncodingPriority priority) {
   require(
       recover_receive() == CodecStatus::end_of_stream && recovered_count == 1,
       "forced IDR drains once");
+  if (automatic)
+    std::cout << encoder->diagnostic().detail << " -> "
+              << decoder->diagnostic().detail << std::endl;
   encoder->shutdown();
   decoder->shutdown();
   require(retained && retained->data[0] && !units[0].bytes.empty(),
           "owned outputs survive shutdown");
+  if (automatic) return;
   const auto diagnostic = encoder->diagnostic().detail;
   require(diagnostic.find(priority == EncodingPriority::quality
                               ? "priority=quality"
@@ -232,7 +243,7 @@ void run_case(kvmux::VideoCodec codec, kvmux::EncodingPriority priority) {
             << ": 12 synthetic 64x64 frames, EAGAIN, forced IDR, reset, EOS "
                "passed; no throughput claim\n";
 }
-int main() {
+int main(int argc, char** argv) {
   using namespace kvmux;
   static_assert(CodecConfig{}.bitrate == 40'000'000);
   static_assert(
@@ -256,4 +267,7 @@ int main() {
   for (auto codec : {VideoCodec::h264, VideoCodec::hevc})
     for (auto priority : {EncodingPriority::quality, EncodingPriority::size})
       run_case(codec, priority);
+  if (argc == 2 && std::string_view(argv[1]) == "--auto-codecs")
+    for (auto codec : {VideoCodec::h264, VideoCodec::hevc})
+      run_case(codec, EncodingPriority::quality, true);
 }

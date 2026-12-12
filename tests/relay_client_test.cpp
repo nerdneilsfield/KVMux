@@ -46,6 +46,7 @@ std::vector<kvmux::EncodedAccessUnit> read_units(const char* path) {
   return units;
 }
 struct RawCapture final : CaptureSource {
+  Rational rate{50, 1};
   std::atomic<std::uint64_t> sequence{};
   std::chrono::steady_clock::time_point previous{};
   std::vector<DeviceInfo> enumerate_devices() override { return {}; }
@@ -58,7 +59,7 @@ struct RawCapture final : CaptureSource {
     CaptureSnapshot value;
     value.state = CaptureState::streaming;
     value.actual_mode = {
-        "synthetic",       1920,  1080, {50, 1}, PixelFormat::yuy2,
+        "synthetic",       1920,  1080, rate, PixelFormat::yuy2,
         PixelFormat::yuy2, "YUY2"};
     return value;
   }
@@ -85,6 +86,7 @@ struct FixtureEncoder final : VideoEncoder {
       : units(std::move(value)) {}
   CodecResult configure(const CodecConfig& value) override {
     std::this_thread::sleep_for(350ms);
+    assert(value.fps_numerator == 240 && value.fps_denominator == 1);
     config = value;
     index = 0;
     sequence = 0;
@@ -135,6 +137,7 @@ void hevc_test(const char* path) {
       std::make_shared<const std::vector<EncodedAccessUnit>>(read_units(path));
   assert(units->size() == 60);
   RawCapture capture;
+  capture.rate = {750012, 3125};
   FakeSerial serial;
   Ch9329ControlSink sink(serial.io());
   sink.connect("fake", 115200);
@@ -567,7 +570,40 @@ void run_input_recovery(const char* jpeg, const char*) {
   input_recovery_test(jpeg);
 }
 
+// Opt-in exercise of the installed codecs with real loopback transport.
+void automatic_codec_loopback() {
+  for (auto codec : {VideoCodec::h264, VideoCodec::hevc}) {
+    RawCapture capture;
+    FakeSerial serial;
+    Ch9329ControlSink sink(serial.io());
+    sink.connect("fake", 115200);
+    assert(until([&] { return sink.snapshot().release_confirmed; }));
+    kvmux::relay::RelayServer server(&capture, &sink);
+    kvmux::relay::ServerOptions options;
+    options.bind_address = "127.0.0.1";
+    options.control_port = options.video_port = 0;
+    options.codec = codec;
+    std::string error;
+    assert(server.start(options, error));
+    kvmux::relay::ClientOptions client;
+    client.control_port = server.control_port();
+    client.video_port = server.video_port();
+    GuiFixture gui(client);
+    gui.activate();
+    assert(gui.wait(
+        [&] { return gui.session.snapshot().video.processed_frames >= 10; }));
+    const auto video = gui.client->video_snapshot();
+    assert(video.codec == codec);
+    std::fprintf(stderr, "%s -> %s\n",
+                 server.snapshot().encoder_diagnostic.c_str(),
+                 video.decoder_diagnostic.c_str());
+  }
+}
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--auto-codecs") {
+    automatic_codec_loopback();
+    return 0;
+  }
   assert(argc >= 3);
   const std::array cases{
       TestCase{"concurrent_network_front_start",

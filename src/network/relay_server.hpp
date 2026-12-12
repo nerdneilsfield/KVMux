@@ -25,6 +25,7 @@ struct ServerSnapshot {
   MediaStats feedback{}, feedback_delta{};
   MediaPacerStats
       pacer{};  // sent_bytes means paced bytes, not confirmed socket delivery.
+  std::string encoder_diagnostic;
   MediaReason last_reason{MediaReason::none};
   // Set when the worker threads stopped on their own (socket error, encoder
   // failure). The sockets stay bound until stop(), so the server answers

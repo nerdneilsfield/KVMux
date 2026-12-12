@@ -35,11 +35,11 @@ supported versions, feature configuration, runtime packaging, and license
 obligations must be recorded when introduced. A release must ship the notices
 and source/build-offer information required by each dependency.
 
-## HEVC codec backends
+## H.264 and HEVC codec backends
 
 FFmpeg remains required on every platform. Its software H.264/H.265 encoder and
 decoder wrappers are always compiled. CPU encoding requires the runtime FFmpeg build to
-provide `libx265`; no separate x265 development dependency is added by KVMux.
+provide `libx264` or `libx265` for the selected codec.
 Automatic selection tries hardware first, then CPU if backend creation or initial
 configuration fails, including a rejected first input before any input was accepted. Diagnostics report the selected backend and fallback reason.
 Explicit hardware selections remain strict and never fall back. A running codec
@@ -55,7 +55,7 @@ recovery, even if the decoder has not produced its first frame.
 Both options accept only `AUTO`, `ON`, or `OFF`. `OFF` skips backend dependency
 discovery. `ON` requires the supported platform and development dependencies and
 fails configure with an error if they are missing. Jetson encoding requires Linux;
-VideoToolbox decoding requires Apple frameworks. No separate preset is needed:
+VideoToolbox encoding and decoding require Apple frameworks. No separate preset is needed:
 
 ```sh
 cmake --preset linux-debug-headless -DKVMUX_JETSON_ENCODER=ON
@@ -66,17 +66,39 @@ Configure checks compile dependencies only. It does not inspect device nodes,
 probe hardware, or run GStreamer plugins. A normal Linux host with GStreamer core,
 app, and video headers can compile the Jetson backend without NVIDIA runtime plugins.
 An explicit Jetson encoder selection on that host fails with a runtime error.
-Automatic selection uses CPU encoding instead if FFmpeg provides the requested
-`libx264` or `libx265` encoder. A Jetson deployment needs the NVIDIA conversion
+Auto then tries FFmpeg NVENC and VAAPI before CPU encoding. A Jetson deployment needs the NVIDIA conversion
 and matching `nvv4l2h264enc` or `nvv4l2h265enc` plugin provided
 by its JetPack installation, plus the GStreamer runtime. Hardware backend support
 must be verified on the deployed hardware; a successful build is not hardware
 acceptance.
 
+The [relay backend table](lan-relay.md#choose-h264h265-encoding) lists the
+selection order. Windows uses the existing FFmpeg build with Media Foundation
+and D3D11VA. Linux hardware paths require matching FFmpeg support, drivers
+and device access. JetPack decoding requires `h264_nvv4l2dec` or
+`hevc_nvv4l2dec`. Hardware frames are transferred to CPU memory for rendering.
+
+To measure the local codec pipeline, build the optional target with your
+Release preset. For example, on macOS run
+
+```sh
+make config-release
+cmake --build --preset macos-release --target kvmux-benchmark
+build/macos-release/kvmux-benchmark
+```
+
+Each codec processes 300 synthetic 3840×2160 NV12 frames at a target of
+60 fps and 40 Mbit/s. The first frame is reported separately. Pipeline
+time includes the handoff between threads and decoded frame readback.
+It excludes device capture, network transport and display. Check the
+reported backends before comparing results.
+
 Software fixture decoding runs in CTest as `ffmpeg_decoder`. The `ffmpeg_encoder`
 round-trip test covers both priorities for each available `libx264`/`libx265` encoder.
 `codec_factory` checks automatic selection and strict explicit requests. Hardware checks are
-manual and are not required by ordinary CI. On a Jetson build with tests enabled,
+manual and are not required by ordinary CI. Run `kvmux_ffmpeg_encoder_test
+--auto-codecs` for the automatic round trip and `kvmux_relay_client_test
+--auto-codecs` for a Debug UDP loopback with synthetic capture and serial I/O. On a Jetson build with tests enabled,
 run `build/linux-debug-headless/kvmux_jetson_encoder_test output.h265` to exercise
 the encoder. On a VideoToolbox-enabled macOS build, run:
 

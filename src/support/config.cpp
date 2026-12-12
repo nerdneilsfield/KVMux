@@ -130,6 +130,16 @@ std::string_view decoder_backend_name(CodecBackend backend) {
       return "videotoolbox";
     case CodecBackend::ffmpeg_software:
       return "ffmpeg_software";
+    case CodecBackend::d3d11va:
+      return "d3d11va";
+    case CodecBackend::nvv4l2:
+      return "nvv4l2";
+    case CodecBackend::cuda:
+      return "cuda";
+    case CodecBackend::vaapi:
+      return "vaapi";
+    case CodecBackend::media_foundation:
+    case CodecBackend::nvenc:
     case CodecBackend::jetson_gstreamer:
       break;
   }
@@ -138,6 +148,10 @@ std::string_view decoder_backend_name(CodecBackend backend) {
 
 CodecBackend parse_decoder_backend(const std::string& value) {
   if (value == "automatic") return CodecBackend::automatic;
+  if (value == "d3d11va") return CodecBackend::d3d11va;
+  if (value == "nvv4l2") return CodecBackend::nvv4l2;
+  if (value == "cuda") return CodecBackend::cuda;
+  if (value == "vaapi") return CodecBackend::vaapi;
   if (value == "videotoolbox") return CodecBackend::videotoolbox;
   if (value == "ffmpeg_software") return CodecBackend::ffmpeg_software;
   throw std::runtime_error("invalid decoder backend");

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -16,8 +17,15 @@ enum class CodecBackend {
   automatic,
   jetson_gstreamer,
   videotoolbox,
-  ffmpeg_software
+  ffmpeg_software,
+  media_foundation,
+  d3d11va,
+  nvenc,
+  cuda,
+  vaapi,
+  nvv4l2
 };
+[[nodiscard]] std::span<const CodecBackend> decoder_backends();
 enum class CodecStatus {
   ok,
   again,
