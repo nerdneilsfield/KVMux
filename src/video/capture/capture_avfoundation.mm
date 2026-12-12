@@ -59,6 +59,8 @@ static PixelFormat pixel_format(OSType code) {
       return PixelFormat::nv12;
     case kCVPixelFormatType_422YpCbCr8:
       return PixelFormat::uyvy;
+    case kCVPixelFormatType_422YpCbCr8_yuvs:
+      return PixelFormat::yuy2;
     case kCVPixelFormatType_32BGRA:
       return PixelFormat::bgra;
     case kCMVideoCodecType_JPEG:

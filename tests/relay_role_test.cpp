@@ -228,13 +228,14 @@ struct ControlRelay {
   std::unique_ptr<DirectClient> client;
   int sniffed{0};
 
-  ControlRelay()
-      : sink(serial.io()), sniffer(bind_local()), server(nullptr, &sink) {
+  explicit ControlRelay(FakeCapture* capture = nullptr)
+      : sink(serial.io()), sniffer(bind_local()), server(capture, &sink) {
     sink.connect("fake", 115200);
     check(until([&] { return sink.snapshot().release_confirmed; }));
     std::string error;
-    check(server.start(local_options(0, *sniffer.local_port()), error));
-    check(server.video_port() == 0);
+    check(server.start(local_options(0, capture ? 0 : *sniffer.local_port()),
+                       error));
+    check((server.video_port() != 0) == (capture != nullptr));
     client = std::make_unique<DirectClient>(server.control_port(),
                                             w::RelayRole::control);
     client->handshake();
@@ -344,11 +345,9 @@ void mismatched_role_is_rejected(const char* jpeg) {
     check(client.session.phase() == SessionPhase::idle);
   }
   {
-    FakeCapture capture;
-    capture.jpeg = load_file(jpeg);
     FakeSerial serial;
     Ch9329ControlSink sink(serial.io());
-    RelayServer server(&capture, &sink);
+    RelayServer server(nullptr, &sink);
     std::string error;
     check(server.start(local_options(0, 0), error));
     DirectClient client(server.control_port(), w::RelayRole::video);
@@ -361,7 +360,8 @@ void video_relay_keeps_session_and_rejects_control(const char* jpeg) {
   FakeSerial serial;
   FakeCapture capture;
   capture.jpeg = load_file(jpeg);
-  RelayServer server(&capture, nullptr);
+  Ch9329ControlSink sink(serial.io());
+  RelayServer server(&capture, &sink);
   std::string error;
   check(server.start(local_options(0, 0), error));
   check(server.video_port() != 0);
@@ -384,14 +384,17 @@ void video_relay_keeps_session_and_rejects_control(const char* jpeg) {
   check(client.submit(w::PasteBegin{9, 1, support::crc32_ieee(text)}));
   check(client.emit());
   client.pump_for(300ms);
+  check(!client.status);
   check(client.state_acks == acks);
   check(client.paste_statuses == pastes);
   check(!serial.opened);
   check(serial.received.empty());
 }
 void control_relay_delivers_keys_without_media() {
-  ControlRelay relay;
+  FakeCapture capture;
+  ControlRelay relay(&capture);
   press_key(relay);
+  check(relay.server.snapshot().generation == 0);
   check(relay.client->media == 0);
   check(relay.sniffed == 0);
   std::lock_guard lock(relay.serial.mutex);

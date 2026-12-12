@@ -168,10 +168,10 @@ The writer keeps the latest frame and can drop frames under load.
 Anyone who can reach the relay ports can attempt to control the target. Do not
 expose these ports to the Internet.
 
-The GUI chooses **Video source** and **Control target** separately. The Hello
-role must match the `kvmux-relay` process exactly. A combined relay does not
-accept a video-only or control-only client, and a single-role relay does not
-accept a combined client. The GUI shows `角色不匹配`.
+The GUI chooses **Video source** and **Control target** separately. A relay
+with both devices accepts one client at a time for video, control, or both.
+If the client requests a capability the relay lacks, the GUI shows
+`角色不匹配`.
 
 1. On the Windows or Linux computer attached to the hardware, build and start
    the relay using the [LAN quick start](docs/lan-relay.md). For a Linux Debug

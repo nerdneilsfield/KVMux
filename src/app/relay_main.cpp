@@ -194,7 +194,8 @@ int serve(int argc, char** argv) {
     device = kvmux::relay::select_device(capture->enumerate_devices(),
                                          device_request);
     const auto modes = capture->enumerate_modes(device);
-    mode = kvmux::relay::select_mode(modes, mode_request, options.codec);
+    mode = kvmux::relay::select_mode(modes, mode_request, options.codec,
+                                     kvmux::relay::ModeSelection::advertised);
     selected = modes[mode];
   }
   std::string serial;

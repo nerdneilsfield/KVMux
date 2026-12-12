@@ -55,12 +55,13 @@ struct Fixture {
     return *p;
   }
   explicit Fixture(w::RelayRole role = w::RelayRole::both,
-                   VideoCodec codec = VideoCodec::hevc, std::uint8_t codecs = 7)
+                   VideoCodec codec = VideoCodec::hevc, std::uint8_t codecs = 7,
+                   std::optional<w::RelayRole> client_role = {})
       : client(endpoint(23001)),
         server(endpoint(23002)),
         foreign(endpoint(23003)),
         s(codec, role),
-        c(server, codecs, role) {
+        c(server, codecs, client_role.value_or(role)) {
     snapshot.state = ControlConnectionState::ready;
     snapshot.epoch = 7;
     snapshot.target_usb_ready = true;
@@ -336,11 +337,11 @@ void role_checked_before_busy_and_codec() {
   check(video.phase() == SessionPhase::idle);
 
   ServerSession both{VideoCodec::hevc};
-  ClientSession video_client{server, 7, w::RelayRole::video};
   auto rejected = both.on_datagram(
-      client, packet(video_client.start(16, at(0)), w::EnvelopeKind::hello),
+      client,
+      raw(w::EnvelopeKind::hello, {0, 16, 0}, w::Hello{1, w::RelayRole::video}),
       at(0), {27, 38, 49});
-  check(busy_reason(rejected) == w::BusyReason::role_unsupported);
+  check(busy_reason(rejected) == w::BusyReason::no_common_codec);
   check(both.phase() == SessionPhase::idle);
 
   ServerSession control{VideoCodec::hevc, w::RelayRole::control};
@@ -363,8 +364,35 @@ void role_checked_before_busy_and_codec() {
   auto busy = occupied.s.on_datagram(
       occupied.foreign, packet(other.start(18, at(20)), w::EnvelopeKind::hello),
       at(20));
-  check(busy_reason(busy) == w::BusyReason::role_unsupported);
+  check(busy_reason(busy) == w::BusyReason::busy);
   check(occupied.s.phase() == SessionPhase::established);
+}
+void subset_role_stays_fixed_until_expiry() {
+  Fixture f(w::RelayRole::both, VideoCodec::hevc, 7, w::RelayRole::video);
+  f.establish();
+  check(f.s.active_role() == w::RelayRole::video);
+  check(count(f.proof(50, 51), Kind::lease_changed) == 0);
+  check(!f.s.execution_deadline());
+  check(f.s.check_sync(f.sync(), at(51)) == InputGate::rejected);
+
+  f.proof(9990, 9991, false);
+  check(count(f.s.tick(at(10000)), Kind::expired) == 0);
+  check(count(f.s.tick(at(19990)), Kind::expired) == 1);
+  check(f.s.active_role() == w::RelayRole::both);
+
+  ClientSession control{f.server, 1, w::RelayRole::control};
+  auto hello = packet(control.start(12, at(19991)), w::EnvelopeKind::hello);
+  auto welcome =
+      packet(f.s.on_datagram(f.client, hello, at(19991), {23, 34, 45}),
+             w::EnvelopeKind::welcome);
+  check(f.s.active_role() == w::RelayRole::control);
+  check(packet(f.s.on_datagram(f.client, hello, at(19992)),
+               w::EnvelopeKind::welcome) == welcome);
+  auto changed =
+      raw(w::EnvelopeKind::hello, {0, 12, 0}, w::Hello{7, w::RelayRole::video});
+  check(busy_reason(f.s.on_datagram(f.client, changed, at(19993))) ==
+        w::BusyReason::busy);
+  check(f.s.active_role() == w::RelayRole::control);
 }
 void control_proof_lease_revokes_when_freshness_stops() {
   Fixture f(w::RelayRole::control);
@@ -377,7 +405,7 @@ void control_proof_lease_revokes_when_freshness_stops() {
   check(f.s.phase() == SessionPhase::established);
 }
 void control_stale_proof_revokes_preparing_paste() {
-  Fixture f(w::RelayRole::control);
+  Fixture f(w::RelayRole::both, VideoCodec::hevc, 1, w::RelayRole::control);
   f.establish();
   prepare_one_byte_paste(f, 31);
   // Absence is not a stale picture. The paste keepalive lease outlives the
@@ -403,7 +431,7 @@ void both_stale_proof_keeps_paste_exemption() {
   check(count(stale, Kind::revoke_input) == 0);
 }
 void video_role_refuses_paste_without_allocation() {
-  Fixture f(w::RelayRole::video);
+  Fixture f(w::RelayRole::both, VideoCodec::hevc, 7, w::RelayRole::video);
   f.establish();
   const std::vector<std::uint8_t> text = {'a'};
   const auto crc = support::crc32_ieee(text);
@@ -442,6 +470,7 @@ int main() {
   execute_two_chunk_relay_transaction();
   h264_negotiation_and_no_common_codec();
   role_checked_before_busy_and_codec();
+  subset_role_stays_fixed_until_expiry();
   control_proof_lease_revokes_when_freshness_stops();
   control_stale_proof_revokes_preparing_paste();
   both_stale_proof_keeps_paste_exemption();

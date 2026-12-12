@@ -11,12 +11,15 @@ namespace {
 bool raw(PixelFormat format) {
   return format >= PixelFormat::yuy2 && format <= PixelFormat::rgba;
 }
-bool usable(const CaptureMode& mode, VideoCodec codec) {
+bool usable(const CaptureMode& mode, VideoCodec codec,
+            ModeSelection selection) {
+  const bool raw_output = raw(mode.delivered_format) ||
+                          (selection == ModeSelection::advertised &&
+                           mode.delivered_format == PixelFormat::unknown);
   const bool format = codec == VideoCodec::mjpeg
                           ? mode.device_format == PixelFormat::mjpeg &&
                                 mode.delivered_format == PixelFormat::mjpeg
-                          : raw(mode.device_format) &&
-                                raw(mode.delivered_format) &&
+                          : raw(mode.device_format) && raw_output &&
                                 mode.width % 2 == 0 && mode.height % 2 == 0;
   return format && valid_dimensions(mode.width, mode.height) &&
          mode.frame_rate.numerator > 0 && mode.frame_rate.denominator > 0;
@@ -74,12 +77,12 @@ std::string select_device(std::span<const DeviceInfo> devices,
   throw std::runtime_error(error);
 }
 std::size_t select_mode(std::span<const CaptureMode> modes,
-                        std::optional<std::size_t> requested,
-                        VideoCodec codec) {
+                        std::optional<std::size_t> requested, VideoCodec codec,
+                        ModeSelection selection) {
   if (requested) {
     if (*requested >= modes.size())
       throw std::runtime_error("Capture mode index out of range");
-    if (!usable(modes[*requested], codec))
+    if (!usable(modes[*requested], codec, selection))
       throw std::runtime_error(
           codec != VideoCodec::mjpeg
               ? "H.264/H.265 requires supported native and delivered raw video "
@@ -90,7 +93,8 @@ std::size_t select_mode(std::span<const CaptureMode> modes,
   }
   std::optional<std::size_t> best;
   for (std::size_t i = 0; i < modes.size(); ++i)
-    if (usable(modes[i], codec) && (!best || better(modes[i], modes[*best])))
+    if (usable(modes[i], codec, selection) &&
+        (!best || better(modes[i], modes[*best])))
       best = i;
   if (!best)
     throw std::runtime_error(codec != VideoCodec::mjpeg

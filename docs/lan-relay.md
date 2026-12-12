@@ -74,8 +74,10 @@ Other usable MJPEG modes sort by descending pixel area, width, height, then
 frame rate. Within a preferred group the higher frame rate wins. Exact ties
 use the first enumerated index. Modes outside the capture dimension limits or
 with invalid frame rates are not usable. MJPEG mode never selects raw capture.
-With `--encoding h265-quality`, selection instead requires native and delivered raw video
-with even dimensions and uses the same resolution and frame-rate priorities.
+H.264 and H.265 require raw input and output with even dimensions and use
+the same resolution and frame-rate priorities. On macOS, you can select a
+raw mode such as `yuvs` or `420v` before AVFoundation reports its output
+format. The relay checks that format when capture starts.
 
 Automatic serial selection uses libserialport USB VID/PID metadata, not port
 names. Supported adapter IDs are `1a86:7523`, `1a86:5523` and `1a86:55d3`. Exactly one match is required. Multiple matches produce an error
@@ -222,7 +224,7 @@ selector releases input and rebuilds a local session. The addresses stay in
 the form. **Connect relay** opens the relay clients from the values typed at
 that moment.
 
-For one relay that has both the capture card and the CH9329 (`kvmux-relay
+To use both the capture card and the CH9329 on one relay (`kvmux-relay
 --serve` with neither `--no-capture` nor `--no-serial`):
 
 1. Set **Video source** and **Control target** to **Relay**.
@@ -233,8 +235,8 @@ For one relay that has both the capture card and the CH9329 (`kvmux-relay
    The same host and the same control port make the GUI use one combined
    client. The video port comes from the video fields. A different host or a
    different control port sends a video-only Hello to the video fields and a
-   control-only Hello to the control fields. A combined relay accepts neither
-   role. The GUI shows `角色不匹配`.
+   control-only Hello to the control fields. Each relay must provide the requested
+   capability. A combined relay accepts either request.
 4. Choose **Decode** for H.264/H.265: **Auto**, **VideoToolbox**, or **FFmpeg
    software**. Auto tries hardware first, then falls back to CPU decoding if
    hardware initialization fails. Diagnostics shows the actual backend and
@@ -257,9 +259,9 @@ network interruption keeps focused capture intent, but revokes input when its
 snapshot are required before input resumes. Completed clicks and stale relative
 motion are not replayed. An accepted remote ASCII paste becomes a transaction:
 its initial admission still requires that proof and snapshot, but it then renews
-a separate 500 ms reliable-control lease while it executes. On a combined relay
+a separate 500 ms reliable-control lease while it executes. In a combined session
 this lets a long paste continue through video recovery without admitting
-ordinary input. A control-only relay does not keep that exemption: a proof with
+ordinary input. In a control-only session, a proof with
 `video_fresh` false cancels the paste and releases input. If the
 client control heartbeat stops, or Host exit/focus loss cancels the intent, the
 server cancels the transaction and releases input. The session expires after 10
@@ -267,17 +269,16 @@ seconds without peer liveness. Pairing is not authentication.
 
 ## Put the capture card and the CH9329 on different computers
 
-One `kvmux-relay` process has one role, and the GUI Hello must use that same
-role. The server checks the role before it checks whether it is already
-controlled and before it checks the codec.
+Each relay accepts one client at a time. The client selects its role in
+the Hello and keeps that role until the session ends.
 
 | Relay command | Role | Accepts | Rejects |
 | --- | --- | --- | --- |
-| `--serve` | both | a combined client | video-only and control-only clients |
+| `--serve` | both | combined, video-only or control-only clients | — |
 | `--serve --no-serial` | video | a video-only client | combined and control-only clients |
 | `--serve --no-capture` | control | a control-only client | combined and video-only clients |
 
-A rejected Hello gets `role_unsupported`. The GUI shows `角色不匹配` and does
+An unsupported role gets `role_unsupported`. The GUI shows `角色不匹配` and does
 not open the session. `--no-capture` and `--no-serial` cannot be combined. The
 process exits with `--no-capture and --no-serial cannot be combined` before it
 enumerates devices.
@@ -368,9 +369,9 @@ disconnect a local capture card or a local serial port.
 
 ### What the control relay trusts
 
-A combined relay compares the client's presented frame sequence with frames it
-sent, and only a recent match counts. A video-only relay runs the same
-comparison and still refuses keyboard, mouse, and paste. A control-only relay
+A combined session compares the client's presented frame sequence with frames it
+sent, and only a recent match counts. A video-only session runs the same
+comparison and still refuses keyboard, mouse, and paste. A control-only session
 has no frames. It does not make that comparison. For a proof from the paired
 client it still requires `video_fresh`, and a presented sequence of zero does
 not count as fresh. The GUI sets the flag from the frame it has just submitted
@@ -382,8 +383,8 @@ control relay then stops admitting input. It cannot see the picture. It trusts
 this freshness claim. The claim is not authentication.
 
 The 250 ms input lease and the 10 second session limit still apply. On a
-control-only relay, a proof with `video_fresh` false also cancels an accepted
-paste and releases input. A combined relay still lets that paste continue
+control-only session, a proof with `video_fresh` false also cancels an accepted
+paste and releases input. A combined session still lets that paste continue
 through a video stall while its own keepalive lasts.
 
 ## Limits and verification
@@ -624,7 +625,7 @@ cmake --build --preset macos-debug
 open build/macos-debug/kvmux.app
 ```
 
-Reconnect from **Connections**. For a combined relay, set both selectors to
+Reconnect from **Connections**. For a combined session, set both selectors to
 **Relay** and enter the Jetson's LAN IPv4 address as **Video host** and
 **Control host**, with the same control port. Rebuilding does
 not replace a process already running from an older executable. If a failure

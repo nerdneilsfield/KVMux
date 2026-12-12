@@ -600,6 +600,15 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
         form.control_target == ControlTarget::local_serial &&
         form.selected_port >= 0 &&
         form.selected_port < static_cast<int>(form.ports.size());
+    if (have_capture || have_serial)
+      ImGui::Text("Remote options: %s",
+                  have_capture
+                      ? (have_serial ? "video, control, or both" : "video only")
+                      : "control only");
+    if (std::strncmp(share.bind_address, "127.", 4) == 0)
+      ImGui::TextWrapped(
+          "Local connections only. For another computer, bind "
+          "to this computer's trusted LAN address.");
     const bool ports_ok =
         relay_port_ok(share.control_port) && relay_port_ok(share.video_port);
     const bool source_pending = form.draft_video != form.video_source ||

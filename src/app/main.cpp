@@ -96,7 +96,8 @@ struct ShareHost {
              int baud, std::uint8_t address, std::string& error) {
     try {
       if (mode_index) {
-        const auto mode = relay::select_mode(modes, mode_index, options.codec);
+        const auto mode = relay::select_mode(modes, mode_index, options.codec,
+                                             relay::ModeSelection::advertised);
         capture = create_platform_capture_source();
         capture->start(modes[mode]);
         if (capture->snapshot().state == CaptureState::fault) {
@@ -603,6 +604,11 @@ int main(int argc, char** argv) {
                                    static_cast<std::uint16_t>(video)};
       options.decoder_backend = config.decoder_backend;
       options.role = role;
+      spdlog::debug("Remote: host={} control={} video={} role={}", host,
+                    control, video,
+                    role == relay::wire::RelayRole::both ? "video+control"
+                    : video                              ? "video"
+                                                         : "control");
       return std::make_shared<relay::RelayClient>(std::move(options));
     };
     if (same) {
@@ -798,6 +804,10 @@ int main(int argc, char** argv) {
         form.selected_port >= 0 &&
         form.selected_port < static_cast<int>(form.ports.size()))
       serial = form.ports[static_cast<std::size_t>(form.selected_port)].name;
+    spdlog::debug("Share: bind={} capture={} serial={} baud={} address={}",
+                  options.bind_address, mode_index.has_value(),
+                  serial.empty() ? "-" : serial, config.serial_baud_rate,
+                  config.serial_address);
     share_start =
         std::async(std::launch::async, [options, modes = form.modes, mode_index,
                                         serial, baud = config.serial_baud_rate,
@@ -858,7 +868,9 @@ int main(int argc, char** argv) {
         spdlog::warn("Share: server stopped: {}", share.error);
         end_share();
       } else {
-        share.status = share_host->status();
+        auto status = share_host->status();
+        if (status != share.status) spdlog::debug("Share: {}", status);
+        share.status = std::move(status);
         share_status_at = now;
       }
     }

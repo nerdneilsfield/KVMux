@@ -62,6 +62,16 @@ int main() {
   std::vector<CaptureMode> raw{modes.back()};
   fails([&] { select_mode(raw); }, "No usable");
   fails([] { select_mode({}); }, "No usable");
+  raw.front().delivered_format = PixelFormat::unknown;
+  assert(select_mode(raw, 0, VideoCodec::h264, ModeSelection::advertised) == 0);
+  assert(select_mode(raw, {}, VideoCodec::hevc, ModeSelection::advertised) ==
+         0);
+  fails([&] { select_mode(raw, 0, VideoCodec::h264); }, "delivered raw");
+  fails(
+      [&] {
+        select_mode(raw, 0, VideoCodec::mjpeg, ModeSelection::advertised);
+      },
+      "MJPEG");
   raw.front().delivered_format = PixelFormat::yuy2;
   assert(select_mode(raw, {}, VideoCodec::hevc) == 0);
   assert(select_mode(raw, {}, VideoCodec::h264) == 0);

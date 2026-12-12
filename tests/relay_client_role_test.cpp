@@ -79,13 +79,11 @@ void role_mismatch_reports_unsupported(const char* jpeg) {
     expect_role_mismatch(server, wire::RelayRole::control);
   }
   {
-    FakeCapture capture;
-    capture.jpeg = fixture_bytes(jpeg);
     FakeSerial serial;
     Ch9329ControlSink sink(serial.io());
     sink.connect("fake", 115200);
     check(until([&] { return sink.snapshot().release_confirmed; }));
-    RelayServer server(&capture, &sink);
+    RelayServer server(nullptr, &sink);
     start_server(server, 0);
     expect_role_mismatch(server, wire::RelayRole::video);
   }

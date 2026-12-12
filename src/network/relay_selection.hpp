@@ -9,9 +9,13 @@ namespace kvmux::relay {
 // Explicit choices are validated, never replaced by an automatic fallback.
 std::string select_device(std::span<const DeviceInfo> devices,
                           const std::optional<std::string>& requested = {});
+// A raw output format may be unknown until capture negotiates it.
+enum class ModeSelection { negotiated, advertised };
+
 std::size_t select_mode(std::span<const CaptureMode> modes,
                         std::optional<std::size_t> requested = {},
-                        VideoCodec codec = VideoCodec::mjpeg);
+                        VideoCodec codec = VideoCodec::mjpeg,
+                        ModeSelection selection = ModeSelection::negotiated);
 // system_driver ignores ch341-usb: names. direct_usb counts them.
 enum class SerialPortPreference { system_driver, direct_usb };
 

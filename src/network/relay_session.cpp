@@ -43,7 +43,8 @@ bool same_sync(const wire::Sync& a, const wire::Sync& b) {
 }  // namespace
 struct ServerSession::Impl {
   VideoCodec codec;
-  wire::RelayRole role;
+  wire::RelayRole server_role;
+  wire::RelayRole client_role{};
   SessionPhase phase{SessionPhase::idle};
   udp::Endpoint peer;
   wire::Tuple tuple;
@@ -81,13 +82,16 @@ struct ServerSession::Impl {
   ControlSnapshot snapshot;
   std::optional<wire::Sync> pending_sync, completed_sync;
   bool barrier{};
-  explicit Impl(VideoCodec c, wire::RelayRole r) : codec(c), role(r) {
+  explicit Impl(VideoCodec c, wire::RelayRole r) : codec(c), server_role(r) {
     if (c != VideoCodec::mjpeg && c != VideoCodec::hevc &&
         c != VideoCodec::h264)
       throw std::invalid_argument("session codec");
     if (r != wire::RelayRole::both && r != wire::RelayRole::video &&
         r != wire::RelayRole::control)
       throw std::invalid_argument("session role");
+  }
+  wire::RelayRole active_role() const {
+    return phase == SessionPhase::idle ? server_role : client_role;
   }
   wire::PasteStatus status(
       wire::PasteStatusReason reason = wire::PasteStatusReason::none) const {
@@ -205,6 +209,7 @@ struct ServerSession::Impl {
     latest_proof = p.challenge;
     session_deadline =
         std::max(session_deadline, deferred ? now + 10s : *time + 10s);
+    if (client_role == wire::RelayRole::video) return;
     if (p.intent <= canceled || p.intent < intent) return;
     if (p.intent > intent) {
       // An upload may begin before its first proof. Bind that provisional
@@ -237,7 +242,8 @@ struct ServerSession::Impl {
           (paste->state == wire::PasteState::preparing ||
            paste->state == wire::PasteState::executing) &&
           paste->lease && now < *paste->lease;
-      if (role == wire::RelayRole::control && !p.video_fresh && paste_running) {
+      if (client_role == wire::RelayRole::control && !p.video_fresh &&
+          paste_running) {
         cancel_paste(out, wire::PasteStatusReason::canceled);
         action(out, SessionAction::Kind::revoke_input);
         execution.reset();
@@ -300,14 +306,14 @@ SessionActions ServerSession::on_datagram(
   if (!e) return out;
   if (e->kind == EnvelopeKind::hello) {
     auto hello = std::get<wire::Hello>(*wire::decode_raw(e->kind, e->body));
-    if (hello.role != s.role) {
+    if (s.server_role != wire::RelayRole::both && hello.role != s.server_role) {
       send(out, peer, EnvelopeKind::busy, e->tuple,
            wire::Busy{wire::BusyReason::role_unsupported});
       return out;
     }
     if (s.phase != SessionPhase::idle) {
       if (s.phase == SessionPhase::pending && peer == s.peer &&
-          e->tuple.nonce == s.tuple.nonce)
+          e->tuple.nonce == s.tuple.nonce && hello.role == s.client_role)
         send(out, s.peer, EnvelopeKind::welcome, s.tuple, s.welcome);
       else
         send(out, peer, EnvelopeKind::busy, e->tuple, wire::Busy{});
@@ -316,12 +322,13 @@ SessionActions ServerSession::on_datagram(
     auto bit = s.codec == VideoCodec::mjpeg  ? 1
                : s.codec == VideoCodec::hevc ? 2
                                              : 4;
-    if (s.role != wire::RelayRole::control && !(hello.codecs & bit)) {
+    if (hello.role != wire::RelayRole::control && !(hello.codecs & bit)) {
       send(out, peer, EnvelopeKind::busy, e->tuple,
            wire::Busy{wire::BusyReason::no_common_codec});
       return out;
     }
     if (!ids.session || !ids.conversation || !ids.generation) return out;
+    s.client_role = hello.role;
     s.phase = SessionPhase::pending;
     s.peer = peer;
     s.tuple = {ids.session, e->tuple.nonce, ids.conversation};
@@ -419,7 +426,7 @@ SessionActions ServerSession::paste_begin(const wire::PasteBegin& begin,
                                           SessionTime now) {
   auto& s = *impl_;
   SessionActions out;
-  if (s.role == wire::RelayRole::video) return out;
+  if (s.active_role() == wire::RelayRole::video) return out;
   s.deadlines(out, now);
   if (s.phase != SessionPhase::established || !begin.transaction_id ||
       begin.normalized_bytes == 0 || begin.normalized_bytes > 65536)
@@ -465,7 +472,7 @@ SessionActions ServerSession::paste_chunk(const wire::PasteChunk& chunk,
                                           SessionTime now) {
   auto& s = *impl_;
   SessionActions out;
-  if (s.role == wire::RelayRole::video) return out;
+  if (s.active_role() == wire::RelayRole::video) return out;
   s.deadlines(out, now);
   if (s.invalidate_paste(out)) return out;
   if (!s.paste && s.terminal_paste &&
@@ -527,7 +534,7 @@ SessionActions ServerSession::paste_execute(const wire::PasteExecute& execute,
                                             SessionTime now) {
   auto& s = *impl_;
   SessionActions out;
-  if (s.role == wire::RelayRole::video) return out;
+  if (s.active_role() == wire::RelayRole::video) return out;
   s.deadlines(out, now);
   if (s.invalidate_paste(out)) return out;
   if (!s.paste && s.terminal_paste &&
@@ -579,7 +586,7 @@ SessionActions ServerSession::paste_cancel(const wire::PasteCancel& cancel,
                                            SessionTime now) {
   auto& s = *impl_;
   SessionActions out;
-  if (s.role == wire::RelayRole::video) return out;
+  if (s.active_role() == wire::RelayRole::video) return out;
   s.deadlines(out, now);
   if (s.invalidate_paste(out)) return out;
   if (s.paste && s.paste->begin.transaction_id == cancel.transaction_id)
@@ -595,7 +602,7 @@ SessionActions ServerSession::paste_keepalive(
   // keepalive received in that pass renew an executing transaction at `now`.
   auto& s = *impl_;
   SessionActions out;
-  if (s.role == wire::RelayRole::video) return out;
+  if (s.active_role() == wire::RelayRole::video) return out;
   if (s.phase != SessionPhase::established || !s.paste ||
       (s.paste->state != wire::PasteState::executing &&
        s.paste->state != wire::PasteState::preparing) ||
@@ -758,6 +765,9 @@ SessionActions ServerSession::edge_submitted(const wire::Edge& edge,
   return out;
 }
 SessionPhase ServerSession::phase() const { return impl_->phase; }
+wire::RelayRole ServerSession::active_role() const {
+  return impl_->active_role();
+}
 wire::Tuple ServerSession::tuple() const { return impl_->tuple; }
 wire::Welcome ServerSession::welcome() const { return impl_->welcome; }
 bool ServerSession::barrier_complete() const { return impl_->barrier; }

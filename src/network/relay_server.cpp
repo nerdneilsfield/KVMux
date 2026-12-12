@@ -291,8 +291,9 @@ struct RelayServer::Impl {
       keyframe = true;
       media_wake.notify_one();
     };
+    bool has_control = false;
     auto revoke = [&] {
-      if (!sink) return;
+      if (!has_control) return;
       sink->cancel_ascii_paste();
       sink->set_control_active(false);
       sink->release_all();
@@ -317,8 +318,9 @@ struct RelayServer::Impl {
             paste_status_at = {};
             control_output.clear();
             control_index = 0;
+            has_control = session.active_role() != wire::RelayRole::video;
             revoke();
-            if (role != wire::RelayRole::control) {
+            if (session.active_role() != wire::RelayRole::control) {
               pacer = std::make_unique<MediaPacer>(
                   options.codec, session.welcome().generation,
                   options.transport_bytes_per_second, Clock::now());
@@ -354,12 +356,13 @@ struct RelayServer::Impl {
               const bool rejects_other =
                   live && live->state != wire::PasteState::finished &&
                   live->transaction_id != action.paste_status->transaction_id;
-              if (!rejects_other && sink) sink->cancel_ascii_paste();
+              if (!rejects_other && has_control) sink->cancel_ascii_paste();
             }
             break;
           case SessionAction::Kind::expired:
             admission.reset();
             revoke();
+            has_control = false;
             kcp.reset();
             pacer.reset();
             pending.reset();
@@ -438,7 +441,7 @@ struct RelayServer::Impl {
             session.matches(packet.source, envelope->tuple)) {
           const auto proof = std::get<wire::Proof>(
               *wire::decode_raw(envelope->kind, envelope->body));
-          if (role == wire::RelayRole::control) {
+          if (session.active_role() == wire::RelayRole::control) {
             // No sent frames. Session still requires video_fresh.
             valid_video = true;
           } else if (proof.active && proof.video_fresh && sending &&
@@ -502,7 +505,7 @@ struct RelayServer::Impl {
         }
       }
       const auto lease = session.control_deadline();
-      if (sink) {
+      if (has_control) {
         if (lease && now < *lease) {
           sink->set_control_active(true);
           sink->update_ui_heartbeat();
@@ -520,7 +523,7 @@ struct RelayServer::Impl {
         if (auto value = std::get_if<wire::Cancel>(&*message))
           actions(session.cancel(*value, now));
         else if (auto value = std::get_if<wire::Sync>(&*message)) {
-          if (role != wire::RelayRole::video && sink &&
+          if (has_control &&
               session.check_sync(*value, now) == InputGate::allowed)
             actions(session.sync_submitted(
                 *value,
@@ -528,7 +531,7 @@ struct RelayServer::Impl {
                                    value->state}),
                 now));
         } else if (auto value = std::get_if<wire::Edge>(&*message)) {
-          if (role != wire::RelayRole::video && sink) {
+          if (has_control) {
             auto gate = session.check_edge(*value, now);
             if (gate == InputGate::allowed)
               actions(session.edge_submitted(
@@ -546,7 +549,7 @@ struct RelayServer::Impl {
           actions(session.paste_chunk(*value, now));
         } else if (auto value = std::get_if<wire::PasteExecute>(&*message)) {
           actions(session.paste_execute(*value, now));
-          if (sink && role != wire::RelayRole::video) {
+          if (has_control) {
             if (auto bytes = session.pending_paste_bytes()) {
               const auto mapped = map_us_ascii_text(std::string_view(
                   reinterpret_cast<const char*>(bytes->data()), bytes->size()));
@@ -583,7 +586,7 @@ struct RelayServer::Impl {
             ++snapshot.feedback_samples;
           }
         } else if (auto value = std::get_if<wire::RefreshRequest>(&*message)) {
-          if (value->generation == session.welcome().generation)
+          if (pacer && value->generation == session.welcome().generation)
             request_refresh();
         }
         if (!kcp) break;
@@ -594,15 +597,16 @@ struct RelayServer::Impl {
       // at this instant. Status transmission may remain coalesced, but the
       // snapshot must be applied every loop before the deadline pass.
       // tick() can expire the session and destroy this channel.
-      if (sink)
+      if (has_control)
         actions(session.update_ascii_paste(sink->ascii_paste_snapshot(), now));
       actions(session.tick(now));
       // Paste update and tick() both report expiry through actions(), which
       // resets this channel. The null test above does not cover that.
       if (kcp.get() == nullptr) continue;
-      if (sink) actions(session.update_control_snapshot(sink->snapshot(), now));
+      if (has_control)
+        actions(session.update_control_snapshot(sink->snapshot(), now));
       // Serial progress status is coalesced after its state was sampled.
-      if (sink && now - status_at >= 50ms) {
+      if (has_control && now - status_at >= 50ms) {
         const auto value = sink->snapshot();
         status = wire::Status{value.epoch,
                               value.state,
@@ -790,7 +794,25 @@ bool RelayServer::start(const ServerOptions& options, std::string& error) {
   }
   p.options = options;
   if (p.role != wire::RelayRole::control) {
-    const auto mode = p.capture->snapshot().actual_mode;
+    auto capture = p.capture->snapshot();
+    if (capture.state == CaptureState::starting &&
+        capture.actual_mode.delivered_format == PixelFormat::unknown) {
+      const auto deadline = Clock::now() + 5s;
+      do {
+        std::this_thread::sleep_for(10ms);
+        capture = p.capture->snapshot();
+      } while (capture.state == CaptureState::starting &&
+               Clock::now() < deadline);
+      if (capture.state != CaptureState::streaming) {
+        if (capture.state == CaptureState::starting)
+          error = "Capture startup timed out";
+        else
+          error = capture.error.empty() ? "Capture is not streaming"
+                                        : capture.error;
+        return false;
+      }
+    }
+    const auto& mode = capture.actual_mode;
     try {
       select_mode(std::span<const CaptureMode>(&mode, 1), 0, options.codec);
     } catch (const std::exception& e) {

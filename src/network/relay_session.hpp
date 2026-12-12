@@ -105,6 +105,8 @@ class ServerSession {
   SessionActions edge_submitted(const wire::Edge&, kvmux::SubmitResult,
                                 SessionTime);
   [[nodiscard]] SessionPhase phase() const;
+  // The accepted client role while pending or established.
+  [[nodiscard]] wire::RelayRole active_role() const;
   [[nodiscard]] wire::Tuple tuple() const;
   [[nodiscard]] wire::Welcome welcome() const;
   [[nodiscard]] bool barrier_complete() const;
