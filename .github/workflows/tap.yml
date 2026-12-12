@@ -4,6 +4,14 @@ name: Tap
 # nerdneilsfield/homebrew-apps, with the sha256 values from the release's
 # SHA256SUMS file. TAP_GITHUB_TOKEN needs contents write on that repository.
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      TAP_GITHUB_TOKEN:
+        required: true
   release:
     types: [published]
   workflow_dispatch:

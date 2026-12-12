@@ -1,6 +1,6 @@
 name: Release
-# The only CI workflow. Pushing a v* tag builds every platform and opens a
-# draft GitHub Release with the packages; nothing is tested. Manual dispatch
+# Pushing a v* tag builds every platform and publishes the packages.
+# This workflow does not run tests. Manual dispatch
 # builds the same packages as artifacts only, and on master also refreshes the
 # Windows vcpkg cache that tag runs restore.
 on:
@@ -109,7 +109,7 @@ jobs:
           path: ${{ env.PACKAGE }}.*
           if-no-files-found: error
   release:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-24.04
     steps:
@@ -117,10 +117,18 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Create draft release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         # SHA256SUMS lets the tap workflow read each package's hash.
         run: |
           (cd dist && sha256sum * > ../SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS --repo "$GITHUB_REPOSITORY" --draft --generate-notes --verify-tag
+          gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
+  # Releases created with GITHUB_TOKEN do not trigger release workflows.
+  tap:
+    needs: release
+    uses: ./.github/workflows/tap.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
