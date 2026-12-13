@@ -188,10 +188,9 @@ If the client requests a capability the relay lacks, the GUI shows
    restricted to your intended LAN. A control-only relay listens on the control
    port only. A video-only relay still listens on both ports.
 3. In the GUI, open **Connections**. For this combined relay, set **Video
-   source** and **Control target** to **Relay**. Enter its LAN address in both
-   **Video host** and **Control host**. Keep **Video control port** and
-   **Control port** at `17000`, and **Video port** at `17001`, unless you
-   changed them. The same host and control port use one combined client.
+   source** and **Control target** to **Relay**. Select **Use one relay for video
+   and control** and enter its LAN address in **Relay host**. The default
+   **Control port** is `17000` and **Video port** is `17001`.
 4. Select **Connect relay**. Wait for fresh video and ready control, then click
    the video to capture input. Only one controller is supported.
 

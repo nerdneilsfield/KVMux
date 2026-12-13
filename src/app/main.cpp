@@ -233,10 +233,14 @@ void store_connection(Config& config, const ConnectionForm& form) {
   config.video_source = form.video_source;
   config.control_target = form.control_target;
   config.video_host = form.video_host;
-  config.control_host = form.control_host;
+  const bool linked = form.same_relay &&
+                      form.video_source == VideoSource::relay &&
+                      form.control_target == ControlTarget::relay;
+  config.control_host = linked ? form.video_host : form.control_host;
   config.video_control_port = form.video_control_port;
   config.video_port = form.video_port;
-  config.control_relay_port = form.control_relay_port;
+  config.control_relay_port =
+      linked ? form.video_control_port : form.control_relay_port;
   if (form.selected_device >= 0 &&
       form.selected_device < static_cast<int>(form.devices.size())) {
     const auto& device =
@@ -266,6 +270,8 @@ void load_connection(ConnectionForm& form, const Config& config) {
   form.video_control_port = config.video_control_port;
   form.video_port = config.video_port;
   form.control_relay_port = config.control_relay_port;
+  form.same_relay = config.video_host == config.control_host &&
+                    config.video_control_port == config.control_relay_port;
   form.capture_only = config.control_target == ControlTarget::none;
 }
 
@@ -592,6 +598,7 @@ int main(int argc, char** argv) {
     (void)session->set_mouse_mode(config.mouse_mode);
     session->set_capture_only(ui.connection.capture_only);
     session->set_host_key(config.host_scancode);
+    session->set_relative_gain(config.sensitivity);
     session->set_keep_alive(config.keep_alive);
   };
   const auto connect_relay = [&] {
@@ -674,6 +681,7 @@ int main(int argc, char** argv) {
     session = std::make_unique<KvmSession>(std::move(capture), std::move(sink),
                                            diagnostics);
     session->set_host_key(config.host_scancode);
+    session->set_relative_gain(config.sensitivity);
     (void)session->set_mouse_mode(config.mouse_mode);
     session->set_keep_alive(config.keep_alive);
     form.capture_only = form.control_target == ControlTarget::none;
@@ -778,6 +786,7 @@ int main(int argc, char** argv) {
     (void)session->set_mouse_mode(config.mouse_mode);
     session->set_capture_only(form.capture_only);
     session->set_host_key(config.host_scancode);
+    session->set_relative_gain(config.sensitivity);
     session->set_keep_alive(config.keep_alive);
     current_frame.reset();
     drop_primary_texture();
@@ -869,6 +878,8 @@ int main(int argc, char** argv) {
         now - share_status_at >= std::chrono::milliseconds(500)) {
       const auto server_state = share_host->server->snapshot();
       if (server_state.failed) {
+        ui.connection.open_connections = true;
+        ui.connection.page = ConnectionPage::share;
         share.error = server_state.failure;
         spdlog::warn("Share: server stopped: {}", share.error);
         end_share();
@@ -1289,12 +1300,12 @@ int main(int argc, char** argv) {
             ? std::to_string(current_frame->frame->width) + "x" +
                   std::to_string(current_frame->frame->height)
             : "--";
-    diagnostics->set_capture_mode(
-        form.video_source == VideoSource::relay
-            ? "Relay MJPEG (decoded video: " + resolution + ")"
-        : snapshot.capture.actual_mode.width
-            ? mode_text(snapshot.capture.actual_mode)
-            : "--");
+    diagnostics->set_capture_mode(form.video_source == VideoSource::relay
+                                      ? "Relay (decoded video: " + resolution +
+                                            ")"
+                                  : snapshot.capture.actual_mode.width
+                                      ? mode_text(snapshot.capture.actual_mode)
+                                      : "--");
     const auto sample_rate = [](TrafficRate& rate,
                                 const relay::TrafficSnapshot& traffic,
                                 auto bytes_of) {

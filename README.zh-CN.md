@@ -125,10 +125,9 @@ GUI 分别选择 **Video source** 和 **Control target**。同时提供视频和
    并将访问范围限制在预期的局域网内。只做键鼠的中继只监听控制端口。
    只出视频的中继仍然同时监听控制端口和视频端口。
 3. 在 GUI 中打开 **Connections**。对于这台同时提供视频和键鼠的中继，把
-   **Video source** 和 **Control target** 都设为 **Relay**。在 **Video host**
-   和 **Control host** 中填写它的局域网地址。如果没有修改端口，**Video control
-   port** 和 **Control port** 保持 `17000`，**Video port** 保持 `17001`。
-   主机和控制端口相同的时候，GUI 使用一个合并客户端。
+   **Video source** 和 **Control target** 都设为 **Relay**。勾选 **Use one relay for
+   video and control**，在 **Relay host** 中填写它的局域网地址。**Control port**
+   默认是 `17000`，**Video port** 默认是 `17001`。
 4. 选择 **Connect relay**。等待实时画面和控制连接就绪，再单击视频区域接管输入。
    目前只支持一个控制端。
 

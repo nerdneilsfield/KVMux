@@ -228,24 +228,24 @@ the server's current cap or bitrate.
 Build the desktop application with the existing `macos-debug` preset. Open
 **Connections**. **Video source** is **Local device** or **Relay**. **Control
 target** is **Local serial**, **Relay**, or **None**. **None** is video and
-recording only: no serial keyboard, mouse, or keep-alive. Changing either
-selector releases input and rebuilds a local session. The addresses stay in
-the form. **Connect relay** opens the relay clients from the values typed at
-that moment.
+recording only: no serial keyboard, mouse, or keep-alive. Use **Apply sources** for local changes or **Connect relay**
+to switch directly to a remote session. Both actions release the previous session.
+
+To share local devices, select them under **Connect**, then open **Share**.
+Choose an encoding offered for the selected capture mode. The default bind
+address `127.0.0.1` accepts local connections only. For a trusted LAN, enter
+the sharing computer's LAN IPv4 address before selecting **Start sharing**.
+Check the listening address under **Sharing**. Open **Input** to change the
+mouse mode or the Host key used to release input.
 
 To use both the capture card and the CH9329 on one relay (`kvmux-relay
 --serve` with neither `--no-capture` nor `--no-serial`):
 
 1. Set **Video source** and **Control target** to **Relay**.
-2. Enter that computer's IPv4 address in both **Video host** and **Control
-   host**. Do not use the GUI computer's loopback address for another machine.
-3. Set **Video control port** and **Control port** to the relay's control port,
-   and **Video port** to its video port. The defaults are `17000` and `17001`.
-   The same host and the same control port make the GUI use one combined
-   client. The video port comes from the video fields. A different host or a
-   different control port sends a video-only Hello to the video fields and a
-   control-only Hello to the control fields. Each relay must provide the requested
-   capability. A combined relay accepts either request.
+2. Check **Use one relay for video and control** and enter the computer's
+   LAN IPv4 address in **Relay host**.
+3. Set **Control port** and **Video port** to the relay's ports. The defaults
+   are `17000` and `17001`.
 4. Choose **Auto**, a platform decoder, or **FFmpeg software** under **Decode**. Auto tries hardware first, then falls back to CPU decoding if
    hardware initialization fails. Diagnostics shows the actual backend and
    fallback reason. An explicit backend reports an error if unavailable; it
@@ -352,7 +352,8 @@ On the serial computer, start the control-only command from the previous
 section. Allow inbound UDP on its control port only. The two control ports may
 both be 17000.
 
-In the GUI, set both selectors to **Relay**. Fill **Video host**, **Video
+In the GUI, set both selectors to **Relay** and clear **Use one relay for video
+and control**. Fill **Video host**, **Video
 control port**, and **Video port** from the capture relay. Fill **Control
 host** and **Control port** from the serial relay. Different hosts keep the
 two clients separate. Select **Connect relay**. Choose **Decode** on the video
@@ -634,8 +635,8 @@ open build/macos-debug/kvmux.app
 ```
 
 Reconnect from **Connections**. For a combined session, set both selectors to
-**Relay** and enter the Jetson's LAN IPv4 address as **Video host** and
-**Control host**, with the same control port. Rebuilding does
+**Relay**, check **Use one relay for video and control** and enter the
+Jetson's LAN IPv4 address in **Relay host**. Rebuilding does
 not replace a process already running from an older executable. If a failure
 remains, report the exact GUI error, relay output, selected capture mode and
 serial settings; a screenshot of the retained video alone is insufficient.

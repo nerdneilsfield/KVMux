@@ -11,8 +11,9 @@ namespace {
 bool raw(PixelFormat format) {
   return format >= PixelFormat::yuy2 && format <= PixelFormat::rgba;
 }
-bool usable(const CaptureMode& mode, VideoCodec codec,
-            ModeSelection selection) {
+}  // namespace
+bool supports_mode(const CaptureMode& mode, VideoCodec codec,
+                   ModeSelection selection) {
   const bool raw_output = raw(mode.delivered_format) ||
                           (selection == ModeSelection::advertised &&
                            mode.delivered_format == PixelFormat::unknown);
@@ -24,6 +25,7 @@ bool usable(const CaptureMode& mode, VideoCodec codec,
   return format && valid_dimensions(mode.width, mode.height) &&
          mode.frame_rate.numerator > 0 && mode.frame_rate.denominator > 0;
 }
+namespace {
 int priority(const CaptureMode& mode) {
   const auto n = static_cast<std::int64_t>(mode.frame_rate.numerator);
   const auto d = static_cast<std::int64_t>(mode.frame_rate.denominator);
@@ -82,7 +84,7 @@ std::size_t select_mode(std::span<const CaptureMode> modes,
   if (requested) {
     if (*requested >= modes.size())
       throw std::runtime_error("Capture mode index out of range");
-    if (!usable(modes[*requested], codec, selection))
+    if (!supports_mode(modes[*requested], codec, selection))
       throw std::runtime_error(
           codec != VideoCodec::mjpeg
               ? "H.264/H.265 requires supported native and delivered raw video "
@@ -93,7 +95,7 @@ std::size_t select_mode(std::span<const CaptureMode> modes,
   }
   std::optional<std::size_t> best;
   for (std::size_t i = 0; i < modes.size(); ++i)
-    if (usable(modes[i], codec, selection) &&
+    if (supports_mode(modes[i], codec, selection) &&
         (!best || better(modes[i], modes[*best])))
       best = i;
   if (!best)

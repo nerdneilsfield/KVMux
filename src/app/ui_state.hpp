@@ -326,7 +326,10 @@ struct FloatingMenuIcon {
   }
 };
 
+enum class ConnectionPage { connect, share, input };
 struct ConnectionForm {
+  ConnectionPage page{ConnectionPage::connect};
+  bool same_relay{true};
   VideoSource video_source{VideoSource::local};
   ControlTarget control_target{ControlTarget::local_serial};
   VideoSource draft_video{VideoSource::local};

@@ -12,6 +12,9 @@ std::string select_device(std::span<const DeviceInfo> devices,
 // A raw output format may be unknown until capture negotiates it.
 enum class ModeSelection { negotiated, advertised };
 
+[[nodiscard]] bool supports_mode(const CaptureMode& mode, VideoCodec codec,
+                                 ModeSelection selection);
+
 std::size_t select_mode(std::span<const CaptureMode> modes,
                         std::optional<std::size_t> requested = {},
                         VideoCodec codec = VideoCodec::mjpeg,

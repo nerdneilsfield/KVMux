@@ -9,6 +9,7 @@
 #include "app/ui_theme.hpp"
 #include "input/us_ascii_text.hpp"
 #include "input/windows_hex_text.hpp"
+#include "network/relay_selection.hpp"
 
 namespace kvmux {
 
@@ -574,23 +575,65 @@ void append_media_menu(UiState& ui, const SessionView& view,
   }
 }
 
+std::string mode_label(const CaptureMode& mode) {
+  if (mode.frame_rate.denominator <= 0) return mode_text(mode);
+  const double fps = static_cast<double>(mode.frame_rate.numerator) /
+                     mode.frame_rate.denominator;
+  char label[96];
+  std::snprintf(label, sizeof(label), "%u x %u   ·   %.2f fps   ·   %s",
+                mode.width, mode.height, fps, mode.device_format_name.c_str());
+  return label;
+}
+
+void mode_choices(const std::vector<CaptureMode>& modes, int& selected) {
+  for (int i = 0; i < static_cast<int>(modes.size()); ++i) {
+    const auto& mode = modes[static_cast<std::size_t>(i)];
+    ImGui::PushID(i);
+    if (ImGui::Selectable(mode_label(mode).c_str(), i == selected))
+      selected = i;
+    if (i == selected) ImGui::SetItemDefaultFocus();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", mode_text(mode).c_str());
+    ImGui::PopID();
+  }
+}
+
+void section(const char* label) {
+  ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(theme::highlight));
+  ImGui::SeparatorText(label);
+  ImGui::PopStyleColor();
+}
+
+void field(const char* label) {
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled("%s", label);
+  if (ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 30.F)
+    ImGui::SameLine(ImGui::GetStyle().WindowPadding.x +
+                    ImGui::GetFontSize() * 10.F);
+  ImGui::SetNextItemWidth(-1.F);
+}
+
+void hint(const char* message, theme::Rgb color = theme::text_muted) {
+  ImGui::PushStyleColor(ImGuiCol_Text, theme::rgba(color));
+  ImGui::TextWrapped("%s", message);
+  ImGui::PopStyleColor();
+}
+
+void port_field(const char* label, int& port) {
+  field(label);
+  ImGui::PushID(label);
+  ImGui::InputInt("##port", &port, 0, 0);
+  ImGui::PopID();
+  show_port_error(port, label);
+}
+
 void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
   auto& form = ui.connection;
   auto& share = ui.share;
-  ImGui::SeparatorText("Share this machine");
+  const bool loopback = std::strncmp(share.bind_address, "127.", 4) == 0;
+  section("Share this machine");
+  if (!share.error.empty()) hint(share.error.c_str(), theme::error);
   if (share.phase == SharePhase::idle) {
-    if (ImGui::BeginCombo("Encoding", kShareEncodings[share.encoding])) {
-      for (int i = 0; i < static_cast<int>(std::size(kShareEncodings)); ++i)
-        if (ImGui::Selectable(kShareEncodings[i], i == share.encoding))
-          share.encoding = i;
-      ImGui::EndCombo();
-    }
-    ImGui::InputText("Bind address", share.bind_address,
-                     sizeof(share.bind_address));
-    ImGui::InputInt("Share control port", &share.control_port);
-    show_port_error(share.control_port, "Share control port");
-    ImGui::InputInt("Share video port", &share.video_port);
-    show_port_error(share.video_port, "Share video port");
     const bool have_capture =
         form.video_source == VideoSource::local && form.selected_device >= 0 &&
         form.selected_device < static_cast<int>(form.devices.size()) &&
@@ -601,35 +644,100 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
         form.selected_port >= 0 &&
         form.selected_port < static_cast<int>(form.ports.size());
     if (have_capture || have_serial)
-      ImGui::Text("Remote options: %s",
-                  have_capture
-                      ? (have_serial ? "video, control, or both" : "video only")
-                      : "control only");
-    if (std::strncmp(share.bind_address, "127.", 4) == 0)
+      hint(
+          have_capture
+              ? (have_serial
+                     ? "Remote clients can request video, control, or both."
+                     : "Video only. Remote keyboard and mouse are unavailable.")
+              : "Control only. The client must supply its own video.");
+    if (have_capture) {
+      const auto& mode =
+          form.modes[static_cast<std::size_t>(form.selected_mode)];
+      const bool mjpeg = relay::supports_mode(mode, VideoCodec::mjpeg,
+                                              relay::ModeSelection::advertised);
+      const bool raw = relay::supports_mode(mode, VideoCodec::h264,
+                                            relay::ModeSelection::advertised);
+      field("Video");
+      ImGui::TextWrapped("%s", mode_label(mode).c_str());
+      if (!raw && !mjpeg) {
+        hint("No compatible encoding. Select another mode in Connect.",
+             theme::warn);
+        return;
+      }
+      if (mjpeg)
+        share.encoding = 0;
+      else if (share.encoding == 0)
+        share.encoding = 1;
+      field("Encoding");
+      if (ImGui::BeginCombo("##encoding", kShareEncodings[share.encoding])) {
+        for (int i = 0; i < static_cast<int>(std::size(kShareEncodings)); ++i) {
+          if ((i == 0 && !mjpeg) || (i != 0 && !raw)) continue;
+          if (ImGui::Selectable(kShareEncodings[i], i == share.encoding))
+            share.encoding = i;
+        }
+        ImGui::EndCombo();
+      }
+    }
+    if (have_serial) {
+      field("Control");
       ImGui::TextWrapped(
-          "Local connections only. For another computer, bind "
-          "to this computer's trusted LAN address.");
-    const bool ports_ok =
-        relay_port_ok(share.control_port) && relay_port_ok(share.video_port);
+          "%s", form.ports[static_cast<std::size_t>(form.selected_port)]
+                    .name.c_str());
+    }
+    if (!have_capture && !have_serial) {
+      hint("Choose a local capture device or serial port in Connect.");
+      if (ImGui::Button("Choose devices")) form.page = ConnectionPage::connect;
+      return;
+    }
+    section("Network");
+    field("Bind address");
+    ImGui::InputTextWithHint("##bind", "Local IPv4 address", share.bind_address,
+                             sizeof(share.bind_address));
+    port_field("Control port", share.control_port);
+    if (have_capture) port_field("Video port", share.video_port);
+    const bool ports_ok = relay_port_ok(share.control_port) &&
+                          (!have_capture || relay_port_ok(share.video_port));
     const bool source_pending = form.draft_video != form.video_source ||
                                 form.draft_control != form.control_target;
     const char* reason =
-        view.retiring ? "Stopping previous session..."
+        view.captured   ? "Release input before sharing."
+        : view.retiring ? "Stopping previous session..."
         : view.relay_video_open || view.relay_control_open
             ? "Disconnect the relay first."
         : source_pending ? "Apply the connection changes first."
-        : !have_capture && !have_serial
-            ? "Select a capture device and mode, or a serial port."
+        : have_capture && share.control_port == share.video_port
+            ? "Use different video and control ports."
         : share.bind_address[0] == '\0' ? "Enter a bind address."
         : !ports_ok                     ? "Enter a port from 1 to 65535."
                                         : nullptr;
+    if (reason)
+      hint(reason, theme::warn);
+    else if (std::strncmp(share.bind_address, "127.", 4) == 0)
+      hint(
+          "Local only. Enter this computer's LAN address to allow "
+          "remote connections.",
+          theme::warn);
+    else if (std::strcmp(share.bind_address, "0.0.0.0") == 0)
+      hint("All network interfaces will accept connections.", theme::warn);
+    else
+      hint("Remote clients connect to the bind address and control port.");
     if (action_button("Start sharing", reason == nullptr, reason, true))
       actions.add(action(UiActionKind::start_share));
   } else {
     if (share.phase == SharePhase::running) {
-      ImGui::TextUnformatted(share.status.c_str());
+      ImGui::TextColored(theme::rgba(loopback ? theme::warn : theme::ok),
+                         "%s   %s:%d", loopback ? "Local only" : "Sharing",
+                         share.bind_address, share.control_port);
+      if (std::strcmp(share.bind_address, "0.0.0.0") == 0)
+        hint("All interfaces. Connect using this computer's LAN address.",
+             theme::warn);
+      if (loopback)
+        hint("Stop sharing and change the bind address to allow remote access.",
+             theme::warn);
       if (ImGui::Button("Stop sharing"))
         actions.add(action(UiActionKind::stop_share));
+      section("Live status");
+      ImGui::TextWrapped("%s", share.status.c_str());
     } else if (share.phase == SharePhase::starting) {
       ImGui::TextUnformatted("Starting...");
       if (ImGui::Button("Cancel"))
@@ -638,59 +746,28 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
       ImGui::TextUnformatted("Stopping...");
     }
   }
-  if (!share.error.empty()) {
-    ImGui::PushStyleColor(ImGuiCol_Text, theme::packed(theme::error));
-    ImGui::TextWrapped("%s", share.error.c_str());
-    ImGui::PopStyleColor();
-  }
-  ImGui::TextUnformatted("Unauthenticated. Trusted LAN only.");
+  hint("No authentication or encryption. Use a trusted LAN only.");
 }
 
-void append_connections(UiState& ui, const SessionView& view,
+void connection_sources(UiState& ui, const SessionView& view,
                         UiActions& actions) {
   auto& form = ui.connection;
   auto& config = *ui.config;
-  const auto* viewport = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(
-      {viewport->Pos.x + 8.F, viewport->Pos.y + ImGui::GetFrameHeight()});
-  ImGui::SetNextWindowSize({std::min(900.F, viewport->Size.x - 16.F), 0.F});
-  if (!(form.open_connections &&
-        ImGui::Begin("Connections", &form.open_connections,
-                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-                         ImGuiWindowFlags_NoSavedSettings |
-                         ImGuiWindowFlags_AlwaysAutoResize)))
-    return;
-  record_local_region(ui);
-  const bool require_control = form.control_target != ControlTarget::none;
-  if (form.close_connections_when_ready &&
-      links_ready(view.video, view.control, require_control)) {
-    form.open_connections = false;
-    form.close_connections_when_ready = false;
-  }
-  const bool sharing = ui.share.phase != SharePhase::idle;
-  if (!sharing) {
-    ImGui::Text("Video: %s", link_status_text(view.video).c_str());
-    if (require_control)
-      ImGui::Text("Control: %s", link_status_text(view.control).c_str());
-    ImGui::Separator();
-  }
   const bool source_pending = form.draft_video != form.video_source ||
                               form.draft_control != form.control_target;
   const VideoSource shown_video = form.draft_video;
   const ControlTarget shown_control = form.draft_control;
-  const bool controls_enabled = !view.captured && !sharing;
-  ImGui::BeginDisabled(!controls_enabled);
+
   if (view.retiring) ImGui::TextUnformatted("Stopping previous session...");
   ImGui::BeginDisabled(view.retiring);
-  ImGui::TextUnformatted("Video source");
-  ImGui::SameLine();
+  section("Sources");
+  field("Video source");
   if (ImGui::RadioButton("Local device", shown_video == VideoSource::local))
     form.draft_video = VideoSource::local;
   ImGui::SameLine();
   if (ImGui::RadioButton("Relay##video", shown_video == VideoSource::relay))
     form.draft_video = VideoSource::relay;
-  ImGui::TextUnformatted("Control target");
-  ImGui::SameLine();
+  field("Control target");
   if (ImGui::RadioButton("Local serial",
                          shown_control == ControlTarget::local_serial))
     form.draft_control = ControlTarget::local_serial;
@@ -704,23 +781,33 @@ void append_connections(UiState& ui, const SessionView& view,
   ImGui::SetItemTooltip(
       "Video and recording only; no serial "
       "keyboard, mouse or keep-alive.");
-  const char* apply_reason =
-      view.retiring ? "Stopping previous session..."
-                    : "Video source and control target are already applied.";
-  if (action_button("Apply", source_pending && !view.retiring, apply_reason,
-                    true)) {
-    form.video_source = form.draft_video;
-    form.control_target = form.draft_control;
-    note_rebuild_ui(form);
-    actions.add(action(UiActionKind::rebuild_local));
+  const bool remote = shown_video == VideoSource::relay ||
+                      shown_control == ControlTarget::relay;
+  if (source_pending && !remote) {
+    if (action_button("Apply sources", !view.retiring,
+                      "Stopping previous session...", true)) {
+      form.video_source = shown_video;
+      form.control_target = shown_control;
+      note_rebuild_ui(form);
+      actions.add(action(UiActionKind::rebuild_local));
+    }
+    hint("Applying changes disconnects the current session.");
   }
+  if (remote) section("Remote relay");
+  const bool both = shown_video == VideoSource::relay &&
+                    shown_control == ControlTarget::relay;
+  if (both)
+    ImGui::Checkbox("Use one relay for video and control", &form.same_relay);
+  const bool linked = both && form.same_relay;
   if (shown_video == VideoSource::relay) {
-    ImGui::InputText("Video host", form.video_host, sizeof(form.video_host));
-    ImGui::InputInt("Video control port", &form.video_control_port);
-    show_port_error(form.video_control_port, "Video control port");
-    ImGui::InputInt("Video port", &form.video_port);
-    show_port_error(form.video_port, "Video port");
-    if (ImGui::BeginCombo("Decode",
+    field(linked ? "Relay host" : "Video host");
+    ImGui::InputTextWithHint("##video_host", "IPv4 address", form.video_host,
+                             sizeof(form.video_host));
+    port_field(linked ? "Control port" : "Video control port",
+               form.video_control_port);
+    port_field("Video port", form.video_port);
+    field("Decode");
+    if (ImGui::BeginCombo("##decode",
                           decoder_backend_label(config.decoder_backend))) {
       for (const auto backend : decoder_backends()) {
         if (ImGui::Selectable(decoder_backend_label(backend),
@@ -730,48 +817,75 @@ void append_connections(UiState& ui, const SessionView& view,
       ImGui::EndCombo();
     }
   }
-  if (shown_control == ControlTarget::relay) {
-    ImGui::InputText("Control host", form.control_host,
-                     sizeof(form.control_host));
-    ImGui::InputInt("Control port", &form.control_relay_port);
-    show_port_error(form.control_relay_port, "Control port");
+  if (shown_control == ControlTarget::relay && !linked) {
+    field("Control host");
+    ImGui::InputTextWithHint("##control_host", "IPv4 address",
+                             form.control_host, sizeof(form.control_host));
+    port_field("Control port", form.control_relay_port);
   }
-  if (shown_video == VideoSource::relay ||
-      shown_control == ControlTarget::relay) {
+  if (remote) {
     const bool video_ports_ok = shown_video != VideoSource::relay ||
                                 (relay_port_ok(form.video_control_port) &&
                                  relay_port_ok(form.video_port));
-    const bool control_port_ok = shown_control != ControlTarget::relay ||
+    const bool control_port_ok = linked ||
+                                 shown_control != ControlTarget::relay ||
                                  relay_port_ok(form.control_relay_port);
-    const char* relay_reason =
-        source_pending  ? "Apply the video source and control target first."
-        : view.retiring ? "Stopping previous session..."
-        : !video_ports_ok || !control_port_ok ? "Enter a port from 1 to 65535."
-                                              : nullptr;
-    if (action_button(
-            "Connect relay",
-            relay_reason == nullptr && !view.retiring && !source_pending,
-            relay_reason, true))
-      actions.add(action(UiActionKind::connect_relay));
-    ImGui::SameLine();
+    const bool missing =
+        (shown_video == VideoSource::relay && !form.video_host[0]) ||
+        (shown_control == ControlTarget::relay && !linked &&
+         !form.control_host[0]);
+    const char* reason = view.retiring ? "Stopping previous session..."
+                         : missing     ? "Enter the relay host address."
+                         : !video_ports_ok || !control_port_ok
+                             ? "Enter a port from 1 to 65535."
+                         : shown_video == VideoSource::relay &&
+                                 form.video_control_port == form.video_port
+                             ? "Use different video and control ports."
+                             : nullptr;
     const bool relay_open = view.relay_video_open || view.relay_control_open;
-    if (action_button("Disconnect relay", relay_open,
-                      "Relay is not connected."))
-      actions.add(action(UiActionKind::disconnect_relay));
+    if (reason)
+      hint(reason, theme::warn);
+    else if (source_pending &&
+             (relay_open || view.video.ready || view.control.ready))
+      hint("Connecting will replace the current session.");
+    if (action_button(relay_open ? "Reconnect" : "Connect relay", !reason,
+                      reason, true)) {
+      if (linked) {
+        std::snprintf(form.control_host, sizeof(form.control_host), "%s",
+                      form.video_host);
+        form.control_relay_port = form.video_control_port;
+      }
+      form.video_source = shown_video;
+      form.control_target = shown_control;
+      actions.add(action(UiActionKind::connect_relay));
+    }
+    if (relay_open) {
+      ImGui::SameLine();
+      if (ImGui::Button("Disconnect relay"))
+        actions.add(action(UiActionKind::disconnect_relay));
+    }
+    if (view.video.error == "UDP session expired" ||
+        view.control.error == "UDP session expired")
+      hint(
+          "Check that Share is running on the remote LAN address and both "
+          "control ports match.",
+          theme::warn);
   }
   ImGui::EndDisabled();
   if (shown_video == VideoSource::local ||
       shown_control == ControlTarget::local_serial) {
+    section("Local devices");
     if (ImGui::BeginTable("connections", 2,
                           ImGuiTableFlags_SizingStretchProp)) {
       ImGui::TableSetupColumn("setting", ImGuiTableColumnFlags_WidthFixed,
-                              120.F);
+                              ImGui::GetFontSize() * 9.F);
       ImGui::TableSetupColumn("choice", ImGuiTableColumnFlags_WidthStretch,
                               1.F);
       if (shown_video == VideoSource::local) {
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("Capture device");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Capture device");
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.F);
         if (ImGui::BeginCombo("##capture_device",
@@ -801,29 +915,26 @@ void append_connections(UiState& ui, const SessionView& view,
       if (shown_video == VideoSource::local) {
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("Capture mode");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Capture mode");
         ImGui::TableSetColumnIndex(1);
         const std::string mode_preview =
             form.selected_mode >= 0 &&
                     form.selected_mode < static_cast<int>(form.modes.size())
-                ? mode_text(
+                ? mode_label(
                       form.modes[static_cast<std::size_t>(form.selected_mode)])
                 : std::string("Select mode");
         ImGui::SetNextItemWidth(-1.F);
         if (ImGui::BeginCombo("##capture_mode", mode_preview.c_str())) {
-          for (int i = 0; i < static_cast<int>(form.modes.size()); ++i) {
-            const std::string label =
-                mode_text(form.modes[static_cast<std::size_t>(i)]);
-            if (ImGui::Selectable(label.c_str(), i == form.selected_mode))
-              form.selected_mode = i;
-          }
+          mode_choices(form.modes, form.selected_mode);
           ImGui::EndCombo();
         }
       }
       if (shown_control == ControlTarget::local_serial) {
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("Serial port");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Serial port");
         ImGui::TableSetColumnIndex(1);
         const char* port_preview = "Select port";
         if (form.selected_port >= 0 &&
@@ -846,7 +957,8 @@ void append_connections(UiState& ui, const SessionView& view,
         }
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("Baud rate");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Baud rate");
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.F);
         baud_combo(config.serial_baud_rate);
@@ -875,24 +987,29 @@ void append_connections(UiState& ui, const SessionView& view,
       }
     }
     if (shown_control == ControlTarget::local_serial) {
-      if (shown_video == VideoSource::local) ImGui::SameLine();
+      if (shown_video == VideoSource::local &&
+          ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 29.F)
+        ImGui::SameLine();
       const bool port_ready =
           !source_pending && form.selected_port >= 0 &&
           form.selected_port < static_cast<int>(form.ports.size());
       const char* serial_reason =
           source_pending ? "Apply the video source and control target first."
                          : "Select a serial port.";
-      if (action_button("Connect", port_ready, serial_reason, true)) {
+      if (action_button("Connect serial", port_ready, serial_reason, true)) {
         form.close_connections_when_ready = true;
         actions.add(action(UiActionKind::connect_serial));
       }
-      ImGui::SameLine();
-      if (ImGui::Button("Disconnect"))
-        actions.add(action(UiActionKind::disconnect_serial));
+      if (view.snapshot.control.state != ControlConnectionState::disconnected) {
+        ImGui::SameLine();
+        if (ImGui::Button("Disconnect serial"))
+          actions.add(action(UiActionKind::disconnect_serial));
+      }
       ImGui::Checkbox("Connect serial on startup", &config.auto_connect_serial);
     }
-    if (shown_video == VideoSource::local) {
-      ImGui::SeparatorText("Second screen (Relative mouse only)");
+    if (shown_video == VideoSource::local &&
+        ImGui::CollapsingHeader("Second screen")) {
+      hint("Screen 2 uses relative mouse mode.");
       if (!form.screen2_open) {
         if (ImGui::BeginCombo("Screen 2 device",
                               form.selected_device2 >= 0 &&
@@ -925,15 +1042,11 @@ void append_connections(UiState& ui, const SessionView& view,
                 form.selected_mode2 >= 0 &&
                         form.selected_mode2 <
                             static_cast<int>(form.modes2.size())
-                    ? mode_text(form.modes2[static_cast<std::size_t>(
-                                    form.selected_mode2)])
+                    ? mode_label(form.modes2[static_cast<std::size_t>(
+                                     form.selected_mode2)])
                           .c_str()
                     : "Select mode")) {
-          for (int i = 0; i < static_cast<int>(form.modes2.size()); ++i)
-            if (ImGui::Selectable(
-                    mode_text(form.modes2[static_cast<std::size_t>(i)]).c_str(),
-                    i == form.selected_mode2))
-              form.selected_mode2 = i;
+          mode_choices(form.modes2, form.selected_mode2);
           ImGui::EndCombo();
         }
         const bool screen2_ready =
@@ -961,6 +1074,12 @@ void append_connections(UiState& ui, const SessionView& view,
       }
     }
   }
+}
+
+void connection_input(UiState& ui, UiActions& actions) {
+  auto& form = ui.connection;
+  auto& config = *ui.config;
+  section("Mouse mode");
   if (ImGui::RadioButton("Absolute",
                          config.mouse_mode == MouseMode::absolute)) {
     config.mouse_mode = MouseMode::absolute;
@@ -976,15 +1095,17 @@ void append_connections(UiState& ui, const SessionView& view,
     mode.mouse = config.mouse_mode;
     actions.add(std::move(mode));
   }
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(180.F);
+  ImGui::BeginDisabled(config.mouse_mode != MouseMode::relative);
+  field("Sensitivity");
   float sensitivity = static_cast<float>(config.sensitivity);
-  if (ImGui::SliderFloat("Sensitivity", &sensitivity, 0.1F, 4.F))
+  if (ImGui::SliderFloat("##sensitivity", &sensitivity, 0.1F, 4.F, "%.2fx")) {
     config.sensitivity = sensitivity;
-  auto gain = action(UiActionKind::set_relative_gain);
-  gain.gain = config.sensitivity;
-  actions.add(std::move(gain));
-  ImGui::SameLine();
+    auto gain = action(UiActionKind::set_relative_gain);
+    gain.gain = config.sensitivity;
+    actions.add(std::move(gain));
+  }
+  ImGui::EndDisabled();
+  section("Send to remote");
   ImGui::BeginDisabled(form.capture_only);
   bool send_ctrl_alt_del = ImGui::Button("Send Ctrl+Alt+Del");
   ImGui::SameLine();
@@ -1000,7 +1121,9 @@ void append_connections(UiState& ui, const SessionView& view,
     special.special = SpecialKeys::alt_tab;
     actions.add(std::move(special));
   }
-  ImGui::SetNextItemWidth(190.F);
+  section("Release keyboard and mouse");
+  ImGui::SetNextItemWidth(-1.F);
+  const auto previous_host = config.host_scancode;
 #if defined(__APPLE__)
   const char* host_names[] = {"Host: Right Command", "Host: Right Control"};
   int host = config.host_scancode == 228 ? 1 : 0;
@@ -1012,11 +1135,108 @@ void append_connections(UiState& ui, const SessionView& view,
   if (ImGui::Combo("##host", &host, host_names, 2))
     config.host_scancode = host == 0 ? 228 : 231;
 #endif
-  auto host_key = action(UiActionKind::set_host_key);
-  host_key.usage = config.host_scancode;
-  actions.add(std::move(host_key));
+  if (config.host_scancode != previous_host) {
+    auto host_key = action(UiActionKind::set_host_key);
+    host_key.usage = config.host_scancode;
+    actions.add(std::move(host_key));
+  }
+  hint("Press the Host key to return control to this computer.");
+}
+
+void append_connections(UiState& ui, const SessionView& view,
+                        UiActions& actions) {
+  auto& form = ui.connection;
+  if (!form.open_connections) return;
+  const auto* viewport = ImGui::GetMainViewport();
+  const float em = ImGui::GetFontSize();
+  const float top = ImGui::GetFrameHeight() + 8.F;
+  const float width =
+      std::min(47.F * em, std::max(1.F, viewport->Size.x - 16.F));
+  ImGui::SetNextWindowPos({viewport->Pos.x + 8.F, viewport->Pos.y + top});
+  ImGui::SetNextWindowSize({width, 0.F});
+  ImGui::SetNextWindowSizeConstraints(
+      {width, 0.F},
+      {width, std::max(1.F, viewport->Size.y - top - ImGui::GetFrameHeight())});
+  ImGui::PushStyleVar(ImGuiStyleVar_SeparatorTextBorderSize, 1.F);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em, em});
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                      {std::round(.8F * em), std::round(.5F * em)});
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                      {std::round(.6F * em), std::round(.6F * em)});
+  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
+                      {std::round(.25F * em), std::round(.24F * em)});
+  const bool visible = ImGui::Begin(
+      "Connections", &form.open_connections,
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+  if (!visible) {
+    ImGui::End();
+    ImGui::PopStyleVar(5);
+    return;
+  }
+  record_local_region(ui);
+  const bool sharing = ui.share.phase != SharePhase::idle;
+  if (sharing) form.page = ConnectionPage::share;
+  if (form.close_connections_when_ready && !sharing &&
+      links_ready(view.video, view.control,
+                  form.control_target != ControlTarget::none)) {
+    form.open_connections = false;
+    form.close_connections_when_ready = false;
+  }
+  const float part =
+      (ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().ItemSpacing.x) /
+      3;
+  auto page = [&](ConnectionPage id, const char* title) {
+    const bool selected = form.page == id;
+    if (selected) theme::push_primary_button();
+    if (ImGui::Button(title,
+                      {part, std::round(ImGui::GetFrameHeight() * 1.15F)})) {
+      form.page = id;
+      form.close_connections_when_ready = false;
+      ImGui::SetScrollY(0);
+    }
+    if (selected) theme::pop_primary_button();
+  };
+  ImGui::BeginDisabled(sharing);
+  page(ConnectionPage::connect, "Connect");
   ImGui::EndDisabled();
-  append_share(ui, view, actions);
+  ImGui::SameLine();
+  page(ConnectionPage::share, sharing ? "Sharing" : "Share");
+  ImGui::SameLine();
+  ImGui::BeginDisabled(sharing);
+  page(ConnectionPage::input, "Input");
+  ImGui::EndDisabled();
+  ImGui::Spacing();
+  ImGui::BeginDisabled(view.captured);
+  if (form.page == ConnectionPage::share)
+    append_share(ui, view, actions);
+  else if (form.page == ConnectionPage::input)
+    connection_input(ui, actions);
+  else {
+    auto status = [em](const char* name, const LinkStatus& link) {
+      const auto color = link.ready            ? theme::ok
+                         : !link.error.empty() ? theme::error
+                                               : theme::text_muted;
+      const auto pos = ImGui::GetCursorScreenPos();
+      ImGui::GetWindowDrawList()->AddCircleFilled(
+          {pos.x + .35F * em, pos.y + .5F * em}, .28F * em,
+          theme::packed(color));
+      ImGui::Dummy({.7F * em, em});
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", name);
+      ImGui::SameLine();
+      ImGui::TextWrapped("%s", link_status_text(link).c_str());
+    };
+    status("Video", view.video);
+    if (form.control_target != ControlTarget::none) {
+      if (view.video.error.empty() && view.control.error.empty() &&
+          width > 32 * em)
+        ImGui::SameLine(width * .5F);
+      status("Control", view.control);
+    }
+    connection_sources(ui, view, actions);
+  }
+  ImGui::EndDisabled();
   const auto window_pos = ImGui::GetWindowPos();
   const auto window_size = ImGui::GetWindowSize();
   form.panel_shown = true;
@@ -1025,6 +1245,7 @@ void append_connections(UiState& ui, const SessionView& view,
   form.panel_w = window_size.x;
   form.panel_h = window_size.y;
   ImGui::End();
+  ImGui::PopStyleVar(5);
 }
 
 const char* host_key_name(std::uint16_t code) {
@@ -1048,7 +1269,18 @@ void append_command_menus(UiState& ui, const SessionView& view,
                           UiActions& actions) {
   auto& config = *ui.config;
   if (ImGui::BeginMenu("连接")) {
-    if (ImGui::MenuItem("Connections")) ui.connection.open_connections = true;
+    auto open = [&](ConnectionPage page) {
+      ui.connection.page = page;
+      ui.connection.open_connections = true;
+      ui.connection.close_connections_when_ready = false;
+    };
+    const bool sharing = ui.share.phase != SharePhase::idle;
+    if (ImGui::MenuItem("Connections", nullptr, false, !sharing))
+      open(ConnectionPage::connect);
+    if (ImGui::MenuItem(sharing ? "Sharing status" : "Share this machine"))
+      open(ConnectionPage::share);
+    if (ImGui::MenuItem("Keyboard and mouse", nullptr, false, !sharing))
+      open(ConnectionPage::input);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("显示")) {
@@ -1444,9 +1676,24 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
                   input_state_label(view.snapshot.input_state),
                   recording_state_label(recording_state));
   }
-  char right[80];
-  std::snprintf(right, sizeof(right), "%s  %.1f/%.1f fps",
-                view.resolution.c_str(), d.decode_fps, d.unique_present_fps);
+  if (ui.share.phase == SharePhase::running)
+    std::snprintf(left, sizeof(left), "Sharing   %s:%d", ui.share.bind_address,
+                  ui.share.control_port);
+  else if (view.captured && recording_state == RecordingState::idle)
+    std::snprintf(left, sizeof(left), "%s · Captured   |   %s to release",
+                  place, host_key_name(ui.config->host_scancode));
+  char right[96];
+  if (ui.share.phase == SharePhase::running)
+    std::snprintf(right, sizeof(right), "%s",
+                  std::strncmp(ui.share.bind_address, "127.", 4) == 0
+                      ? "Local only"
+                      : "Listening");
+  else if (viewport->Size.x < 520.F)
+    std::snprintf(right, sizeof(right), "%.1f fps", d.unique_present_fps);
+  else
+    std::snprintf(right, sizeof(right),
+                  "%s   ·   Decode %.1f   ·   Display %.1f fps",
+                  view.resolution.c_str(), d.decode_fps, d.unique_present_fps);
   const bool pasting = view.snapshot.text_paste_active;
   const bool scrolling = ui.media.scroll_active && ui.media.scroll_passive;
   if (!ui.overlay.show_status) return actions;
@@ -1474,8 +1721,9 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
   const auto origin = ImGui::GetCursorScreenPos();
   const float line_height = ImGui::GetTextLineHeight();
   const ImU32 state_color =
-      links_ready(view.video, view.control,
-                  ui.connection.control_target != ControlTarget::none)
+      ui.share.phase == SharePhase::running ? theme::packed(theme::highlight)
+      : links_ready(view.video, view.control,
+                    ui.connection.control_target != ControlTarget::none)
           ? theme::packed(theme::ok)
           : theme::packed(theme::warn);
   auto* draw = ImGui::GetWindowDrawList();
