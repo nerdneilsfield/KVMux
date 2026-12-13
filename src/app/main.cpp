@@ -116,11 +116,11 @@ struct ShareHost {
       return false;
     }
   }
-  std::string status() const {
+  std::string status(ShareUi& share) const {
     std::string text =
-        "Listening: " + std::to_string(server->control_port()) + " (control)";
+        "监听端口：" + std::to_string(server->control_port()) + "（控制）";
     if (server->video_port())
-      text += ", " + std::to_string(server->video_port()) + " (video)";
+      text += ", " + std::to_string(server->video_port()) + "（视频）";
     const auto line = [&](const char* name, const char* state,
                           const std::string& detail) {
       text += std::string("\n") + name + ": " + state;
@@ -128,19 +128,21 @@ struct ShareHost {
     };
     if (capture) {
       const auto snapshot = capture->snapshot();
-      line("Capture", capture_state_label(snapshot.state),
+      share.capture_state = snapshot.state;
+      line("视频采集", capture_state_label(snapshot.state),
            snapshot.error.empty() ? mode_text(snapshot.actual_mode)
                                   : snapshot.error);
     }
     if (sink) {
       const auto snapshot = sink->snapshot();
-      line("Control", control_state_label(snapshot.state), snapshot.error);
+      share.control_state = snapshot.state;
+      line("键鼠控制", control_state_label(snapshot.state), snapshot.error);
     }
     if (capture) {
       const auto media = server->snapshot();
-      line("Media", relay::media_reason_name(media.last_reason), {});
+      line("媒体传输", relay::media_reason_name(media.last_reason), {});
       if (!media.encoder_diagnostic.empty())
-        text += "\nEncoder: " + media.encoder_diagnostic;
+        text += "\n编码器：" + media.encoder_diagnostic;
     }
     return text;
   }
@@ -275,87 +277,6 @@ void load_connection(ConnectionForm& form, const Config& config) {
   form.capture_only = config.control_target == ControlTarget::none;
 }
 
-void collect_codepoints(std::vector<unsigned>& points, std::string_view text) {
-  std::size_t index = 0;
-  while (index < text.size()) {
-    const auto lead = static_cast<unsigned char>(text[index]);
-    unsigned codepoint = lead;
-    std::size_t width = 1;
-    if ((lead & 0xE0U) == 0xC0U && index + 1 < text.size()) {
-      codepoint = (lead & 0x1FU) << 6U |
-                  (static_cast<unsigned char>(text[index + 1]) & 0x3FU);
-      width = 2;
-    } else if ((lead & 0xF0U) == 0xE0U && index + 2 < text.size()) {
-      codepoint = (lead & 0x0FU) << 12U |
-                  (static_cast<unsigned char>(text[index + 1]) & 0x3FU) << 6U |
-                  (static_cast<unsigned char>(text[index + 2]) & 0x3FU);
-      width = 3;
-    } else if ((lead & 0xF8U) == 0xF0U && index + 3 < text.size()) {
-      codepoint = (lead & 0x07U) << 18U |
-                  (static_cast<unsigned char>(text[index + 1]) & 0x3FU) << 12U |
-                  (static_cast<unsigned char>(text[index + 2]) & 0x3FU) << 6U |
-                  (static_cast<unsigned char>(text[index + 3]) & 0x3FU);
-      width = 4;
-    }
-    index += width;
-    if (codepoint >= 0x80U && codepoint <= 0xFFFFU) points.push_back(codepoint);
-  }
-}
-
-const ImWchar* ui_chinese_ranges() {
-  static const ImWchar* published = nullptr;
-  static std::vector<ImWchar> ranges;
-  if (published != nullptr) return published;
-  constexpr std::string_view kText[] = {
-      "连接",
-      "显示",
-      "输入",
-      "媒体",
-      "工具",
-      "帮助",
-      "连接检查性能测试实时诊断快速上手关于",
-      "选择视频源 → 开始预览 → 连接控制 → 点击画面开始控制",
-      "点击画面开始控制，Host 键：",
-      "Local · Preview",
-      "粘贴已取消。",
-      "检测到按键，粘贴已取消。",
-      "窗口失去焦点，粘贴已取消。",
-      "画面中断，粘贴已取消。",
-      "界面无响应，粘贴已取消。",
-      "控制链路中断，粘贴已取消。",
-      "设备应答超时，粘贴已取消。",
-      "控制设备故障，粘贴已取消。",
-      "正在退出，粘贴已取消。",
-      "当前无法开始粘贴。",
-      "粘贴已停止（原因未知）",
-  };
-  std::vector<unsigned> points;
-  for (const auto text : kText) collect_codepoints(points, text);
-  std::sort(points.begin(), points.end());
-  points.erase(std::unique(points.begin(), points.end()), points.end());
-  if (points.empty()) {
-    ranges.push_back(0);
-    published = ranges.data();
-    return published;
-  }
-  unsigned start = points.front();
-  unsigned previous = start;
-  for (std::size_t i = 1; i < points.size(); ++i) {
-    if (points[i] == previous + 1U) {
-      previous = points[i];
-      continue;
-    }
-    ranges.push_back(static_cast<ImWchar>(start));
-    ranges.push_back(static_cast<ImWchar>(previous));
-    start = previous = points[i];
-  }
-  ranges.push_back(static_cast<ImWchar>(start));
-  ranges.push_back(static_cast<ImWchar>(previous));
-  ranges.push_back(0);
-  published = ranges.data();
-  return published;
-}
-
 void load_ui_font() {
   ImGuiIO& io = ImGui::GetIO();
   ImFontConfig config;
@@ -370,8 +291,6 @@ void load_ui_font() {
 }
 
 void attach_cjk_fallback() {
-  const ImWchar* ranges = ui_chinese_ranges();
-  if (ranges == nullptr || ranges[0] == 0) return;
   struct Candidate {
     const char* path;
     unsigned index;
@@ -400,8 +319,7 @@ void attach_cjk_fallback() {
     config.PixelSnapH = true;
     config.FontNo = candidate.index;
     config.Flags = ImFontFlags_NoLoadError;
-    if (io.Fonts->AddFontFromFileTTF(candidate.path, 0.F, &config, ranges) !=
-        nullptr) {
+    if (io.Fonts->AddFontFromFileTTF(candidate.path, 0.F, &config) != nullptr) {
       spdlog::debug("UI Chinese font: path={} index={}", candidate.path,
                     candidate.index);
       return;
@@ -488,6 +406,7 @@ int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGui::GetIO().IniFilename = nullptr;
+  ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   theme::apply();
   theme::capture_unscaled_style();
   load_ui_font();
@@ -647,14 +566,14 @@ int main(int argc, char** argv) {
           std::make_unique<relay::NetworkCaptureSource>(new_video);
       const auto relay_devices = network_capture->enumerate_devices();
       if (relay_devices.empty()) {
-        set_media_notice(ui.media, "Relay returned no capture devices.", true);
+        set_media_notice(ui.media, "中继未返回可用的采集设备。", true);
         return;
       }
       relay_device = relay_devices.front();
       const auto relay_modes =
           network_capture->enumerate_modes(relay_device.stable_id);
       if (relay_modes.empty()) {
-        set_media_notice(ui.media, "Relay returned no capture modes.", true);
+        set_media_notice(ui.media, "中继未返回可用的采集模式。", true);
         return;
       }
       relay_mode = relay_modes.front();
@@ -721,7 +640,7 @@ int main(int argc, char** argv) {
                                SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
                                    SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!window2) {
-      set_media_notice(ui.media, "Could not open the second window.", true);
+      set_media_notice(ui.media, "无法打开副屏窗口。", true);
       return;
     }
     second_window_id = SDL_GetWindowID(window2);
@@ -751,7 +670,7 @@ int main(int argc, char** argv) {
     // A pending device or mode scan was queued on the session retired below;
     // its result would never arrive, so wait for the scan to finish.
     if (devices_future.valid() || modes_future) {
-      share.error = "Device scan in progress. Try again in a moment.";
+      share.error = "正在扫描设备，请在扫描完成后启动共享。";
       return;
     }
     (void)recording.stop();
@@ -783,6 +702,8 @@ int main(int argc, char** argv) {
           form.ports[static_cast<std::size_t>(form.selected_port)].name;
     share.error.clear();
     share.status.clear();
+    share.capture_state.reset();
+    share.control_state.reset();
     share.media_reason = relay::MediaReason::none;
     retire_session();
     diagnostics = std::make_shared<Diagnostics>();
@@ -890,7 +811,7 @@ int main(int argc, char** argv) {
         spdlog::warn("Share: server stopped: {}", share.error);
         end_share();
       } else {
-        auto status = share_host->status();
+        auto status = share_host->status(share);
         if (status != share.status) spdlog::debug("Share: {}", status);
         share.status = std::move(status);
         share_status_at = now;
@@ -908,6 +829,8 @@ int main(int argc, char** argv) {
             share_resume.port, config.serial_baud_rate, config.serial_address);
       share_resume = {};
       share.status.clear();
+      share.capture_state.reset();
+      share.control_state.reset();
       share.media_reason = relay::MediaReason::none;
       share.phase = SharePhase::idle;
       spdlog::info("Share: stopped");
@@ -938,6 +861,15 @@ int main(int argc, char** argv) {
       switch (item.kind) {
         case UiActionKind::set_keep_alive:
           session->set_keep_alive(config.keep_alive);
+          break;
+        case UiActionKind::set_capture_only:
+          session->set_capture_only(ui.connection.capture_only);
+          break;
+        case UiActionKind::refresh_devices:
+          if (!devices_future.valid() && !modes_future && !modes2_future) {
+            devices_future = session->enumerate_capture_devices();
+            primary_modes_queried.clear();
+          }
           break;
         case UiActionKind::rebuild_local:
           rebuild_local_session();
@@ -992,7 +924,8 @@ int main(int argc, char** argv) {
           if (!session->send_special(item.special))
             set_media_notice(
                 ui.media,
-                "Shortcut not sent. Check video and control in Doctor.", true);
+                "快捷键未发送。请在「工具 → 连接检查」中查看视频和控制状态。",
+                true);
           break;
         case UiActionKind::set_host_key:
           session->set_host_key(item.usage);
@@ -1063,7 +996,27 @@ int main(int argc, char** argv) {
     auto& form = ui.connection;
     if (devices_future.valid() && devices_future.wait_for(std::chrono::seconds(
                                       0)) == std::future_status::ready) {
-      form.devices = devices_future.get();
+      auto devices = devices_future.get();
+      const auto remap = [&](int index) {
+        if (index < 0 || index >= static_cast<int>(form.devices.size()))
+          return -1;
+        const auto& id =
+            form.devices[static_cast<std::size_t>(index)].stable_id;
+        for (std::size_t i = 0; i < devices.size(); ++i)
+          if (devices[i].stable_id == id) return static_cast<int>(i);
+        return -1;
+      };
+      form.selected_device = remap(form.selected_device);
+      form.selected_device2 = remap(form.selected_device2);
+      if (form.selected_device < 0) {
+        form.modes.clear();
+        form.selected_mode = -1;
+      }
+      if (form.selected_device2 < 0) {
+        form.modes2.clear();
+        form.selected_mode2 = -1;
+      }
+      form.devices = std::move(devices);
       int matched_device = -1;
       const bool restoring_device = restore_capture;
       if (restore_capture) {
@@ -1230,7 +1183,11 @@ int main(int argc, char** argv) {
                          !second_upload_failed && !second_display_failed &&
                          std::chrono::steady_clock::now() - second_uploaded_at <
                              std::chrono::milliseconds(500);
-      if (second_valid && !fresh) {
+      // Only relative control in the secondary window depends on its video.
+      if (second_valid && !fresh && host.second_focused &&
+          config.mouse_mode == MouseMode::relative &&
+          !session->text_paste_active() &&
+          session->input_state() != InputState::preview) {
         session->release_control(PasteCancelReason::video_stale);
         host.remote_buttons = 0;
       }
@@ -1387,6 +1344,7 @@ int main(int argc, char** argv) {
                              ImGui::GetIO().DisplayFramebufferScale.x));
     ImGui::NewFrame();
     ui.overlay.local_regions.clear();
+    form.scanning = devices_future.valid() || modes_future || modes2_future;
     prepare_overlay_frame(ui, view);
     view.recording = recording.status();
     sync_media_feedback(ui, view.recording);
@@ -1408,7 +1366,6 @@ int main(int argc, char** argv) {
     view.has_texture = view.texture != 0 && view.renderer_width > 0;
     set_swap_interval(main_swap, context_swap, window, config.vsync ? 1 : 0);
     apply(draw_video(ui, view));
-    draw_banners(ui, view);
     // Chrome may have replaced the diagnostics object. Read it after the
     // video rect, matching the previous status and diagnostics windows.
     view.diagnostics = diagnostics->snapshot();
@@ -1422,6 +1379,7 @@ int main(int argc, char** argv) {
     apply(draw_status(ui, view));
     ImGui::PopStyleVar(2);
     apply(draw_diagnostics(ui, view));
+    draw_banners(ui, view);
     draw_menu_icon(ui, view);
     ui.overlay.popup_open =
         !view.remote_input &&

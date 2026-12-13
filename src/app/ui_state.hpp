@@ -39,105 +39,105 @@ struct LinkStatus {
 inline const char* capture_state_label(CaptureState state) {
   switch (state) {
     case CaptureState::stopped:
-      return "Stopped";
+      return "已停止";
     case CaptureState::starting:
-      return "Starting";
+      return "正在启动";
     case CaptureState::streaming:
-      return "Streaming";
+      return "正在采集";
     case CaptureState::stopping:
-      return "Stopping";
+      return "正在停止";
     case CaptureState::permission_denied:
-      return "Permission denied";
+      return "无访问权限";
     case CaptureState::fault:
-      return "Fault";
+      return "故障";
   }
-  return "Unknown";
+  return "未知";
 }
 inline const char* control_state_label(ControlConnectionState state) {
   switch (state) {
     case ControlConnectionState::disconnected:
-      return "Disconnected";
+      return "未连接";
     case ControlConnectionState::opening:
-      return "Opening";
+      return "正在连接";
     case ControlConnectionState::monitoring:
-      return "USB not ready";
+      return "USB 未就绪";
     case ControlConnectionState::clearing:
-      return "Clearing input";
+      return "正在释放键鼠";
     case ControlConnectionState::ready:
-      return "Ready";
+      return "已就绪";
     case ControlConnectionState::stalled:
-      return "Stalled";
+      return "连接停滞";
     case ControlConnectionState::reconnecting:
-      return "Reconnecting";
+      return "正在重新连接";
     case ControlConnectionState::fault:
-      return "Fault";
+      return "故障";
     case ControlConnectionState::stopping:
-      return "Stopping";
+      return "正在停止";
   }
-  return "Unknown";
+  return "未知";
 }
 inline const char* recording_state_label(RecordingState state) {
   switch (state) {
     case RecordingState::idle:
-      return "Idle";
+      return "空闲";
     case RecordingState::starting:
-      return "Starting";
+      return "正在启动";
     case RecordingState::recording:
-      return "Recording";
+      return "录制中";
     case RecordingState::paused:
-      return "Paused";
+      return "已暂停";
     case RecordingState::stopping:
-      return "Stopping";
+      return "正在停止";
     case RecordingState::failed:
-      return "Failed";
+      return "失败";
   }
-  return "Unknown";
+  return "未知";
 }
 inline const char* input_state_label(InputState state) {
   switch (state) {
     case InputState::preview:
-      return "Preview";
+      return "预览";
     case InputState::arming:
-      return "Arming";
+      return "正在接管";
     case InputState::captured:
-      return "Captured";
+      return "已接管";
     case InputState::recovering:
-      return "Recovering";
+      return "正在恢复";
     case InputState::releasing:
-      return "Releasing";
+      return "正在释放";
     case InputState::fault:
-      return "Fault";
+      return "故障";
   }
-  return "Unknown";
+  return "未知";
 }
 inline const char* text_paste_error_label(TextPasteError error) {
   switch (error) {
     case TextPasteError::none:
-      return "Ready";
+      return "已就绪";
     case TextPasteError::empty:
-      return "Enter text to type.";
+      return "请输入文本。";
     case TextPasteError::bare_carriage_return:
-      return "Unsupported line ending.";
+      return "不支持单独的回车符。";
     case TextPasteError::non_ascii:
-      return "Non-ASCII text is not supported.";
+      return "文本包含非 ASCII 字符。";
     case TextPasteError::unsupported:
-      return "Unsupported characters found.";
+      return "文本包含不支持的字符。";
     case TextPasteError::invalid_utf8:
-      return "非法 UTF-8，整段未发送。";
+      return "文本包含无效的 UTF-8 编码，未发送。";
     case TextPasteError::surrogate:
-      return "有代理项，整段未发送。";
+      return "文本包含 Unicode 代理项，未发送。";
     case TextPasteError::above_bmp:
-      return "有 BMP 以外的码点，整段未发送。";
+      return "文本包含基本多文种平面以外的字符，未发送。";
     case TextPasteError::control:
-      return "有控制字符，整段未发送。";
+      return "文本包含不支持的控制字符，未发送。";
     case TextPasteError::num_lock:
-      return "目标机 NumLock 关闭或尚未读到，未发送按键。";
+      return "目标电脑的 Num Lock 未开启或状态未知，未发送按键。";
     case TextPasteError::too_long:
-      return "Text is limited to 65536 characters.";
+      return "文本长度不能超过 65,536 个字符。";
     case TextPasteError::canceled:
       return "粘贴已取消。";
   }
-  return "Could not prepare text.";
+  return "无法处理当前文本。";
 }
 inline const char* paste_cancel_message(PasteCancelReason reason) {
   switch (reason) {
@@ -216,11 +216,11 @@ inline const char* debug_recording_state(RecordingState state) {
 inline const char* decoder_backend_label(CodecBackend backend) {
   switch (backend) {
     case CodecBackend::automatic:
-      return "Auto";
+      return "自动";
     case CodecBackend::videotoolbox:
       return "VideoToolbox";
     case CodecBackend::ffmpeg_software:
-      return "FFmpeg software";
+      return "FFmpeg 软件解码";
     case CodecBackend::d3d11va:
       return "D3D11VA";
     case CodecBackend::nvv4l2:
@@ -236,7 +236,7 @@ inline const char* decoder_backend_label(CodecBackend backend) {
     case CodecBackend::jetson_gstreamer:
       return "Jetson GStreamer";
   }
-  return "Unknown";
+  return "未知";
 }
 inline std::string mode_text(const CaptureMode& mode) {
   return std::to_string(mode.width) + "x" + std::to_string(mode.height) +
@@ -251,7 +251,10 @@ inline bool link_has_hint(const LinkStatus& link) { return !link.hint.empty(); }
 
 inline LinkStatus make_video_link(const KvmSessionSnapshot& snapshot) {
   LinkStatus link;
-  link.state = capture_state_label(snapshot.capture.state);
+  link.state =
+      snapshot.capture.state == CaptureState::streaming && !snapshot.video_fresh
+          ? "正在等待视频帧"
+          : capture_state_label(snapshot.capture.state);
   link.error = snapshot.capture.error;
   link.ready = snapshot.video_fresh;
   return link;
@@ -268,14 +271,15 @@ inline bool links_ready(const LinkStatus& video, const LinkStatus& control,
   return video.ready && (!require_control || control.ready);
 }
 
-// Fixed-icon pointer gestures, owned before ImGui and remote routing.
+// Floating icon pointer gestures, owned before ImGui and remote routing.
 // Keyboard and lifecycle events must still reach the session while the icon
 // owns a click.
 struct FloatingMenuIcon {
   ImVec2 pos{16.F, 64.F};
   static constexpr float size = 32.F;
   Uint32 buttons{}, abandoned_buttons{};
-  bool cancelled{}, clicked{};
+  bool cancelled{}, clicked{}, dragging{}, visible{};
+  ImVec2 press{}, offset{}, shown{};
 
   void clamp(float width, float height) {
     pos.x = std::clamp(pos.x, 0.F, std::max(0.F, width - size));
@@ -292,6 +296,7 @@ struct FloatingMenuIcon {
         event.type == SDL_EVENT_WINDOW_HIDDEN) {
       abandoned_buttons |= buttons;
       buttons = 0;
+      dragging = false;
       cancelled = true;
     }
     if (event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
@@ -305,6 +310,8 @@ struct FloatingMenuIcon {
         (buttons || (enabled && contains(event.button.x, event.button.y)))) {
       if (!buttons) {
         cancelled = event.button.button != SDL_BUTTON_LEFT;
+        press = {event.button.x, event.button.y};
+        offset = {press.x - pos.x, press.y - pos.y};
       } else
         cancelled = true;
       buttons |= SDL_BUTTON_MASK(event.button.button);
@@ -313,12 +320,22 @@ struct FloatingMenuIcon {
     if (event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
         (buttons & SDL_BUTTON_MASK(event.button.button))) {
       buttons &= ~SDL_BUTTON_MASK(event.button.button);
-      clicked =
-          !buttons && !cancelled && contains(event.button.x, event.button.y);
+      clicked = !buttons && !cancelled && !dragging &&
+                contains(event.button.x, event.button.y);
+      if (!buttons) dragging = false;
       return true;
     }
     if (event.type == SDL_EVENT_MOUSE_MOTION) {
-      if (buttons) return true;
+      if (buttons) {
+        const float dx = event.motion.x - press.x;
+        const float dy = event.motion.y - press.y;
+        if (!cancelled && (dragging || dx * dx + dy * dy >= 16.F)) {
+          dragging = true;
+          pos = {event.motion.x - offset.x, event.motion.y - offset.y};
+          clamp(width, height);
+        }
+        return true;
+      }
       return enabled && contains(event.motion.x, event.motion.y);
     }
     if (event.type == SDL_EVENT_MOUSE_WHEEL)
@@ -345,6 +362,7 @@ struct ConnectionForm {
   std::vector<CaptureMode> modes;
   std::vector<SerialPortInfo> ports;
   std::vector<CaptureMode> modes2;
+  bool scanning{};
   int selected_device{-1};
   int selected_mode{-1};
   int selected_port{-1};
@@ -356,17 +374,13 @@ struct ConnectionForm {
   bool open_connections{false};
   bool capture_only{false};
   bool screen2_open{false};
-  // Last drawn Connections window, viewport-relative. Zero means it was not
-  // drawn, so the floating icon keeps its stored position.
-  bool panel_shown{false};
-  float panel_x{};
-  float panel_y{};
-  float panel_w{};
-  float panel_h{};
   std::chrono::steady_clock::time_point next_serial_scan{};
 };
 
+enum class NoticeSource { general, recording, region, benchmark };
 struct MediaUi {
+  NoticeSource source{};
+  bool new_error{};
   std::string media_message;
   std::chrono::steady_clock::time_point notice_until{};
   std::filesystem::path displayed_recording_path;
@@ -404,6 +418,7 @@ struct PasteUi {
   std::size_t clipboard_loaded_characters{0};
   bool open{false};
   bool hex_open{false};
+  bool hex_draft{};
   bool was_active{false};
   bool cancelled{false};
   bool seen_active{false};
@@ -426,49 +441,26 @@ struct OverlayFlags {
   std::vector<ImVec4> local_regions;
 };
 
-// Drawn and hit-tested position. Does not write menu_icon.pos.
-inline ImVec2 menu_icon_shown_pos(const OverlayFlags& overlay,
-                                  const ConnectionForm& form, float width,
-                                  float height) {
-  const float size = FloatingMenuIcon::size;
-  const auto fits = [&](ImVec2 candidate) {
-    candidate.x = std::clamp(candidate.x, 0.F, std::max(0.F, width - size));
-    candidate.y = std::clamp(candidate.y, 0.F, std::max(0.F, height - size));
-    return candidate;
-  };
-  const ImVec2 stored = fits(overlay.menu_icon.pos);
-  if (!form.panel_shown) return stored;
-  if (form.panel_w <= 0.F || form.panel_h <= 0.F)
-    return fits({width - size - 16.F, height - size - 48.F});
-  const auto overlaps = [&](ImVec2 candidate) {
-    return candidate.x < form.panel_x + form.panel_w &&
-           candidate.x + size > form.panel_x &&
-           candidate.y < form.panel_y + form.panel_h &&
-           candidate.y + size > form.panel_y;
-  };
-  if (!overlaps(stored)) return stored;
-  const ImVec2 candidates[] = {
-      {form.panel_x + form.panel_w + 8.F, stored.y},
-      {stored.x, form.panel_y + form.panel_h + 8.F},
-      {width - size - 16.F, 16.F},
-      {16.F, height - size - 48.F},
-  };
-  for (ImVec2 candidate : candidates) {
-    candidate = fits(candidate);
-    if (!overlaps(candidate)) return candidate;
-  }
-  return fits(candidates[3]);
+// Use the same visible rectangle for drawing and next frame's input.
+inline bool overlay_fits(const OverlayFlags& overlay, ImVec2 pos, ImVec2 size) {
+  return std::none_of(overlay.local_regions.begin(),
+                      overlay.local_regions.end(), [&](const ImVec4& r) {
+                        return pos.x < r.z && pos.y < r.w &&
+                               pos.x + size.x > r.x && pos.y + size.y > r.y;
+                      });
 }
 
 // Share this machine: settings the panel edits, and the text main refreshes.
 // `encoding` indexes kShareEncodings: MJPEG, then H.264/H.265 quality/size.
 enum class SharePhase { idle, starting, running, stopping };
 inline constexpr const char* kShareEncodings[] = {
-    "MJPEG pass-through", "H.264 quality", "H.264 size", "H.265 quality",
-    "H.265 size"};
+    "MJPEG 直通", "H.264（画质优先）", "H.264（体积优先）", "H.265（画质优先）",
+    "H.265（体积优先）"};
 struct ShareUi {
   SharePhase phase{SharePhase::idle};
   relay::MediaReason media_reason{relay::MediaReason::none};
+  std::optional<CaptureState> capture_state;
+  std::optional<ControlConnectionState> control_state;
   int encoding{0};
   char bind_address[64]{"127.0.0.1"};
   int control_port{17000};
@@ -534,6 +526,8 @@ struct SessionView {
 
 enum class UiActionKind {
   set_keep_alive,
+  set_capture_only,
+  refresh_devices,
   rebuild_local,
   connect_relay,
   disconnect_relay,
@@ -575,15 +569,24 @@ struct UiActions {
   void add(UiAction action) { items.push_back(std::move(action)); }
 };
 
-// Saves the dragged rectangle into MediaUi. A failed confirm stays in
-// selection so the user can drag again.
-inline void set_media_notice(MediaUi& media, std::string text, bool error) {
+inline void clear_notice(MediaUi& media, NoticeSource source) {
+  if (media.source != source) return;
+  media.media_message.clear();
+  media.media_is_error = false;
+}
+
+inline void set_media_notice(MediaUi& media, std::string text, bool error,
+                             NoticeSource source = NoticeSource::general) {
+  media.source = source;
+  media.new_error = error;
   media.media_message = std::move(text);
   media.media_is_error = error;
   media.notice_until =
       std::chrono::steady_clock::now() + std::chrono::seconds(4);
 }
 
+// Saves the dragged rectangle into MediaUi. A failed confirm stays in
+// selection so the user can drag again.
 inline void commit_region(MediaUi& media, int width, int height) {
   const auto mapped =
       width > 0 && height > 0
@@ -603,16 +606,15 @@ inline void commit_region(MediaUi& media, int width, int height) {
                   mapped->width, mapped->height, mapped->x, mapped->y,
                   crop->width, crop->height, crop->x, crop->y);
     media.saved_region = crop;
-    set_media_notice(media, "Region saved.", false);
+    set_media_notice(media, "选区已保存", false);
     media.region_selecting = false;
     media.region_dragging = false;
     media.region_ready = false;
     media.region_confirm_requested = false;
     media.region_buttons = false;
   } else {
-    media.media_message = mapped ? "Region must be at least 2x2 pixels."
-                                 : "Select a larger region.";
-    media.media_is_error = true;
+    set_media_notice(media, mapped ? "选区至少需要 2 × 2 像素" : "请扩大选区",
+                     true, NoticeSource::region);
   }
 }
 
@@ -634,6 +636,7 @@ inline void cancel_region_selection(MediaUi& media, const char* reason) {
   media.region_confirm_requested = false;
   media.region_buttons = false;
   if (active) {
+    clear_notice(media, NoticeSource::region);
     spdlog::debug("region cancel: reason={}", reason != nullptr ? reason : "-");
   }
 }
@@ -655,7 +658,7 @@ inline void clear_saved_region(MediaUi& media) {
   if (!media.saved_region) return;
   const FrameCrop crop = *media.saved_region;
   media.saved_region.reset();
-  set_media_notice(media, "Region cleared.", false);
+  set_media_notice(media, "选区已清除", false);
   spdlog::debug("region clear: x={} y={} width={} height={}", crop.x, crop.y,
                 crop.width, crop.height);
 }

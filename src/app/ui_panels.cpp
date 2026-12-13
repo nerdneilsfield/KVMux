@@ -15,15 +15,9 @@
 namespace kvmux {
 
 std::string link_status_text(const LinkStatus& link) {
-  if (link.ready) return "Ready";
-  if (!link.error.empty()) return "Failed: " + link.error;
-  if (link.state == "Fault" || link.state == "Permission denied" ||
-      link.state == "Stalled") {
-    return "Failed: " + link.state;
-  }
-  if (link.state == "Stopped" || link.state == "Disconnected")
-    return link.state;
-  return "Connecting";
+  if (link.ready) return "已就绪";
+  if (!link.error.empty()) return "连接失败：" + link.error;
+  return link.state.empty() ? "未连接" : link.state;
 }
 
 namespace {
@@ -38,28 +32,28 @@ void show_paste_progress(const TextPasteSnapshot& paste,
                          const ControlSnapshot& control) {
   const char* background = paste.window_background ? " · 窗口不在前台" : "";
   if (!paste.windows_hex) {
-    ImGui::Text("Typing ASCII: %zu/%zu scheduled%s", paste.scheduled_gestures,
+    ImGui::Text("ASCII 输入进度：%zu/%zu%s", paste.scheduled_gestures,
                 paste.planned_gestures, background);
     return;
   }
   const auto estimate = estimate_windows_hex_paste(paste.normalized_characters,
                                                    control.last_ack_rtt);
   if (estimate.microseconds > 0) {
-    ImGui::Text("Typing: %zu/%zu  ·  估算 %zu 帧，约 %.1f 秒%s",
+    ImGui::Text("输入进度：%zu/%zu  ·  估算 %zu 帧，约 %.1f 秒%s",
                 paste.scheduled_gestures, paste.planned_gestures,
                 estimate.frames,
                 static_cast<double>(estimate.microseconds) / 1.0e6, background);
   } else {
-    ImGui::Text("Typing: %zu/%zu  ·  估算 %zu 帧%s", paste.scheduled_gestures,
+    ImGui::Text("输入进度：%zu/%zu  ·  估算 %zu 帧%s", paste.scheduled_gestures,
                 paste.planned_gestures, estimate.frames, background);
   }
 }
 
 void show_hex_rejections(const WindowsHexPasteCounts& counts) {
   if (counts.rejected() == 0) return;
-  ImGui::Text("拒绝了 %zu 个码点，整段未发送。", counts.rejected());
+  ImGui::Text("文本包含 %zu 个不支持的码点，未发送。", counts.rejected());
   if (counts.invalid_utf8 != 0)
-    ImGui::Text("非法 UTF-8：%zu", counts.invalid_utf8);
+    ImGui::Text("无效 UTF-8 编码：%zu", counts.invalid_utf8);
   if (counts.surrogate != 0) ImGui::Text("代理项：%zu", counts.surrogate);
   if (counts.above_bmp != 0) ImGui::Text("BMP 以外：%zu", counts.above_bmp);
   if (counts.control != 0) ImGui::Text("控制字符：%zu", counts.control);
@@ -182,7 +176,7 @@ bool action_button(const char* label, bool enabled, const char* reason,
 }
 
 void show_port_error(int port, const char* label) {
-  if (!relay_port_ok(port)) ImGui::Text("%s must be from 1 to 65535.", label);
+  if (!relay_port_ok(port)) ImGui::Text("%s的有效范围为 1 至 65535。", label);
 }
 
 void baud_combo(int& baud) {
@@ -218,7 +212,7 @@ void append_text_paste(UiState& ui, const SessionView& view,
   const auto& paste = view.paste;
   if (view.snapshot.text_paste_active) {
     show_paste_progress(paste, view.snapshot.control);
-    if (ImGui::Button("Cancel typing")) {
+    if (ImGui::Button("取消输入")) {
       paste_ui.cancelled = true;
       actions.add(action(UiActionKind::cancel_text_paste));
       paste_ui.buffer.fill('\0');
@@ -226,12 +220,16 @@ void append_text_paste(UiState& ui, const SessionView& view,
     }
     return;
   }
-  ImGui::TextUnformatted("US ASCII only. Target keyboard layout must be US.");
-  ImGui::InputTextMultiline("##ascii-text", paste_ui.buffer.data(),
-                            paste_ui.buffer.size(),
-                            {-1.F, ImGui::GetTextLineHeight() * 6.F});
+  ImGui::TextUnformatted(
+      "仅支持 ASCII 文本。请将目标电脑的键盘布局设为美式英语。");
+  const bool edited = ImGui::InputTextMultiline(
+      "##ascii-text", paste_ui.buffer.data(), paste_ui.buffer.size(),
+      {-1.F, ImGui::GetTextLineHeight() * 6.F});
+  auto prepared = map_us_ascii_text(paste_ui.buffer.data());
+  if (edited)
+    paste_ui.error = paste_ui.buffer[0] ? prepared.error : TextPasteError::none;
   if (paste_ui.removed)
-    ImGui::Text("Removed unsupported characters: %zu", paste_ui.removed);
+    ImGui::Text("已移除 %zu 个不支持的字符", paste_ui.removed);
   if (paste_ui.error != TextPasteError::none) {
     ImGui::TextWrapped("%s", paste_ui.error == TextPasteError::canceled
                                  ? paste_cancel_message(paste_ui.cancel_reason)
@@ -239,11 +237,12 @@ void append_text_paste(UiState& ui, const SessionView& view,
     if (paste_ui.error == TextPasteError::bare_carriage_return ||
         paste_ui.error == TextPasteError::non_ascii ||
         paste_ui.error == TextPasteError::unsupported) {
-      if (ImGui::Button("Remove unsupported")) {
+      if (ImGui::Button("移除不支持的字符")) {
         const auto filtered = filter_us_ascii_text(paste_ui.buffer.data());
         paste_ui.removed = filtered.removed;
         std::snprintf(paste_ui.buffer.data(), paste_ui.buffer.size(), "%s",
                       filtered.text.c_str());
+        prepared = map_us_ascii_text(paste_ui.buffer.data());
         paste_ui.error = TextPasteError::none;
         paste_ui.cancel_reason = PasteCancelReason::none;
       }
@@ -251,17 +250,18 @@ void append_text_paste(UiState& ui, const SessionView& view,
     }
   }
   ImGui::BeginDisabled(ui.connection.capture_only ||
+                       prepared.normalized_characters == 0 ||
+                       prepared.error != TextPasteError::none ||
                        view.snapshot.input_state != InputState::preview);
-  const auto prepared = map_us_ascii_text(paste_ui.buffer.data());
-  ImGui::Text("Prepared: %zu characters", prepared.normalized_characters);
-  if (ImGui::Button("Type ASCII")) {
+  ImGui::Text("待输入字符数：%zu", prepared.normalized_characters);
+  if (ImGui::Button("输入 ASCII 文本")) {
     auto start = action(UiActionKind::start_text_paste);
     start.text = paste_ui.buffer.data();
     actions.add(std::move(start));
   }
   ImGui::EndDisabled();
   ImGui::SameLine();
-  if (ImGui::Button("Cancel")) {
+  if (ImGui::Button("取消")) {
     paste_ui.buffer.fill('\0');
     paste_ui.removed = 0;
     paste_ui.error = TextPasteError::none;
@@ -269,7 +269,7 @@ void append_text_paste(UiState& ui, const SessionView& view,
     ImGui::CloseCurrentPopup();
   }
   ImGui::SameLine();
-  if (ImGui::Button("Type host clipboard")) {
+  if (ImGui::Button("载入本机剪贴板")) {
     char* clipboard = SDL_GetClipboardText();
     if (!clipboard) {
       paste_ui.error = TextPasteError::unsupported;
@@ -297,7 +297,7 @@ void append_text_paste(UiState& ui, const SessionView& view,
     }
   }
   if (paste_ui.clipboard_loaded_bytes) {
-    ImGui::Text("Clipboard loaded: %zu bytes, %zu characters",
+    ImGui::Text("已载入剪贴板内容，共 %zu 字节、%zu 个字符",
                 paste_ui.clipboard_loaded_bytes,
                 paste_ui.clipboard_loaded_characters);
   }
@@ -309,7 +309,7 @@ void append_windows_hex_paste(UiState& ui, const SessionView& view,
   const auto& paste = view.paste;
   if (view.snapshot.text_paste_active) {
     show_paste_progress(paste, view.snapshot.control);
-    if (ImGui::Button("Cancel typing")) {
+    if (ImGui::Button("取消输入")) {
       paste_ui.cancelled = true;
       actions.add(action(UiActionKind::cancel_text_paste));
       paste_ui.buffer.fill('\0');
@@ -337,21 +337,22 @@ void append_windows_hex_paste(UiState& ui, const SessionView& view,
   const bool num_lock = (view.snapshot.control.keyboard_leds & 1U) != 0;
   const bool relay = view.snapshot.control.recoverable_transport;
   if (!ready) {
-    ImGui::TextUnformatted("控制未就绪，未发送。");
+    ImGui::TextUnformatted("控制连接尚未就绪。");
   } else if (!num_lock) {
-    ImGui::TextUnformatted("目标机 NumLock 关闭或尚未读到，未发送。");
+    ImGui::TextUnformatted(
+        "请确认目标电脑已开启 Num Lock，且键盘指示灯状态已同步。");
   } else if (relay) {
-    ImGui::TextUnformatted("这条控制链路不发送 Windows 十六进制粘贴。");
+    ImGui::TextUnformatted("Windows 十六进制输入仅支持本地串口连接。");
   }
   if (prepared) {
     const auto estimate = estimate_windows_hex_paste(
         prepared.normalized_characters, view.snapshot.control.last_ack_rtt);
     if (estimate.microseconds > 0) {
-      ImGui::Text("准备 %zu 个码点，估算 %zu 帧，约 %.1f 秒。",
+      ImGui::Text("待输入 %zu 个码点，估算 %zu 帧，约 %.1f 秒。",
                   prepared.normalized_characters, estimate.frames,
                   static_cast<double>(estimate.microseconds) / 1.0e6);
     } else {
-      ImGui::Text("准备 %zu 个码点，估算 %zu 帧。",
+      ImGui::Text("待输入 %zu 个码点，估算 %zu 帧。",
                   prepared.normalized_characters, estimate.frames);
     }
   }
@@ -363,31 +364,31 @@ void append_windows_hex_paste(UiState& ui, const SessionView& view,
     if (ui.connection.capture_only)
       start_reason = "当前没有控制连接";
     else if (!ready)
-      start_reason = "控制未就绪，未发送。";
+      start_reason = "控制连接尚未就绪。";
     else if (!num_lock)
-      start_reason = "目标机 NumLock 关闭或尚未读到，未发送。";
+      start_reason = "请确认目标电脑已开启 Num Lock，且键盘指示灯状态已同步。";
     else if (relay)
-      start_reason = "这条控制链路不发送 Windows 十六进制粘贴。";
+      start_reason = "Windows 十六进制输入仅支持本地串口连接。";
     else if (view.snapshot.input_state != InputState::preview)
-      start_reason = "先回到预览再粘贴。";
+      start_reason = "请在预览模式下粘贴文本。";
     else
       start_reason = text_paste_error_label(prepared.error);
   }
-  if (action_button("Chinese paste (Windows hex)", can_start, start_reason,
+  if (action_button("粘贴中文（Windows 十六进制）", can_start, start_reason,
                     true)) {
     auto start = action(UiActionKind::start_windows_hex_paste);
     start.text = paste_ui.buffer.data();
     actions.add(std::move(start));
   }
   ImGui::SameLine();
-  if (ImGui::Button("Cancel")) {
+  if (ImGui::Button("取消")) {
     paste_ui.buffer.fill('\0');
     paste_ui.error = TextPasteError::none;
     paste_ui.cancel_reason = PasteCancelReason::none;
     ImGui::CloseCurrentPopup();
   }
   ImGui::SameLine();
-  if (ImGui::Button("Load host clipboard")) {
+  if (ImGui::Button("载入本机剪贴板")) {
     char* clipboard = SDL_GetClipboardText();
     if (!clipboard) {
       paste_ui.error = TextPasteError::unsupported;
@@ -413,21 +414,22 @@ void append_windows_hex_paste(UiState& ui, const SessionView& view,
 }
 
 const char* frame_reason(bool frame) {
-  return frame ? nullptr : "需要可见的视频画面";
+  return frame ? nullptr : "当前没有可用的视频画面。";
 }
 
 const char* region_reason(bool frame, bool region) {
-  if (!frame) return "需要可见的视频画面";
-  if (!region) return "先选择区域";
+  if (!frame) return "当前没有可用的视频画面。";
+  if (!region) return "请先选择并确认截取区域。";
   return nullptr;
 }
 
 const char* recording_reason(bool frame, bool region_required, bool region,
                              RecordingState state) {
-  if (!frame) return "需要可见的视频画面";
-  if (region_required && !region) return "先选择区域";
-  if (state == RecordingState::failed) return "先重置失败的录像";
-  if (state != RecordingState::idle) return "正在录像";
+  if (!frame) return "当前没有可用的视频画面。";
+  if (region_required && !region) return "请先选择并确认截取区域。";
+  if (state == RecordingState::failed)
+    return "上次录制失败，请先重置录制状态。";
+  if (state != RecordingState::idle) return "录制正在进行中。";
   return nullptr;
 }
 
@@ -439,10 +441,11 @@ void notice_failure(MediaUi& media, const std::string& error,
 void queue_screenshot(MediaUi& media, bool queued) {
   if (queued) {
     media.snapshot_queued = true;
-    set_media_notice(media, "Screenshot queued.", false);
+    media.displayed_snapshot_error.clear();
+    set_media_notice(media, "正在保存截图…", false);
     ImGui::CloseCurrentPopup();
   } else {
-    set_media_notice(media, "Could not queue screenshot.", true);
+    set_media_notice(media, "无法提交截图请求。", true);
   }
 }
 
@@ -454,94 +457,93 @@ void append_media_menu(UiState& ui, const SessionView& view,
   const bool frame = view.valid_visible_cpu_frame;
   const bool region = media.saved_region.has_value();
   const bool idle = status.state == RecordingState::idle;
-  ImGui::TextDisabled("REGION");
+  ImGui::TextDisabled("选区");
   if (media.region_selecting) {
     if (media.region_confirm_requested ||
-        media_menu_item(
-            "Confirm region", media.region_ready,
-            media.region_ready ? nullptr : "先在画面上拖动选择区域")) {
+        media_menu_item("确认选区", media.region_ready,
+                        media.region_ready
+                            ? nullptr
+                            : "请在视频画面上拖动鼠标以选择区域。")) {
       (void)confirm_region_selection(media, view.renderer_width,
                                      view.renderer_height);
     }
-    if (ImGui::MenuItem("Cancel region selection"))
-      cancel_region_selection(media, "menu");
+    if (ImGui::MenuItem("取消选区")) cancel_region_selection(media, "menu");
   } else if (!media.scroll_active) {
-    if (media_menu_item(region ? "Change region" : "Select region", frame,
+    if (media_menu_item(region ? "更改选区" : "选择区域", frame,
                         frame_reason(frame))) {
+      ui.tool = ToolPage::none;
+      ui.overlay.diagnostics_open = false;
+      ui.connection.open_connections = false;
       begin_region_selection(media);
       ImGui::CloseCurrentPopup();
     }
-    if (media_menu_item("Clear region", region,
-                        region ? nullptr : "先选择区域"))
+    if (media_menu_item("清除选区", region,
+                        region ? nullptr : "请先选择并确认截取区域。"))
       clear_saved_region(media);
   } else
-    ImGui::TextDisabled("Region locked while scrolling");
+    ImGui::TextDisabled("滚动截图期间选区已锁定");
   ImGui::Separator();
-  ImGui::TextDisabled("SCREENSHOTS");
-  if (media_menu_item("Screenshot: Full screen", frame, frame_reason(frame)))
+  ImGui::TextDisabled("截图");
+  if (media_menu_item("全屏截图", frame, frame_reason(frame)))
     queue_screenshot(media, recording.snapshot(*view.frame));
-  if (media_menu_item("Screenshot: Region", frame && region,
+  if (media_menu_item("区域截图", frame && region,
                       region_reason(frame, region))) {
     queue_screenshot(media,
                      recording.snapshot(*view.frame, media.saved_region));
   }
   ImGui::Separator();
-  ImGui::TextDisabled("RECORDING");
+  ImGui::TextDisabled("录屏");
   if (idle) {
-    if (media_menu_item("Recording: Full screen", frame,
+    if (media_menu_item("全屏录制", frame,
                         recording_reason(frame, false, region, status.state))) {
       const auto* picture = view.frame->frame.get();
       const bool started = recording.start(
           *view.frame, FrameCrop{0, 0, static_cast<unsigned>(picture->width),
                                  static_cast<unsigned>(picture->height)});
-      if (started)
-        set_media_notice(media, "Recording started.", false);
-      else
-        notice_failure(media, recording.status().error,
-                       "A recording is already active.");
+      if (started) {
+        media.displayed_recording_error.clear();
+        set_media_notice(media, "已开始录制", false);
+      } else
+        notice_failure(media, recording.status().error, "当前已有录制任务。");
       ImGui::CloseCurrentPopup();
     }
-    if (media_menu_item("Recording: Region", frame && region,
+    if (media_menu_item("区域录制", frame && region,
                         recording_reason(frame, true, region, status.state))) {
       const bool started = recording.start(*view.frame, media.saved_region);
-      if (started)
-        set_media_notice(media, "Recording started.", false);
-      else
-        notice_failure(media, recording.status().error,
-                       "A recording is already active.");
+      if (started) {
+        media.displayed_recording_error.clear();
+        set_media_notice(media, "已开始录制", false);
+      } else
+        notice_failure(media, recording.status().error, "当前已有录制任务。");
       ImGui::CloseCurrentPopup();
     }
   } else {
     if (status.state == RecordingState::recording) {
-      if (ImGui::MenuItem("Pause recording")) (void)recording.pause();
+      if (ImGui::MenuItem("暂停录制")) (void)recording.pause();
     } else if (status.state == RecordingState::paused) {
-      if (ImGui::MenuItem("Resume recording")) (void)recording.resume();
+      if (ImGui::MenuItem("继续录制")) (void)recording.resume();
     }
     const bool stoppable = status.state == RecordingState::recording ||
                            status.state == RecordingState::paused ||
                            status.state == RecordingState::failed;
-    const char* stop_reason = nullptr;
-    if (!stoppable) {
-      stop_reason = status.state == RecordingState::idle ? "没有正在进行的录像"
-                                                         : "录像正在切换";
-    }
-    if (media_menu_item(status.state == RecordingState::failed
-                            ? "Reset failed recording"
-                            : "Stop recording",
+    const char* stop_reason = status.state == RecordingState::starting
+                                  ? "正在启动录制，请稍候。"
+                                  : "正在保存录制文件，请稍候。";
+    if (media_menu_item(status.state == RecordingState::failed ? "重置录制状态"
+                                                               : "停止录制",
                         stoppable, stop_reason))
       (void)recording.stop();
   }
   ImGui::Separator();
-  ImGui::TextDisabled("SCROLLING SCREENSHOT");
+  ImGui::TextDisabled("滚动截图");
   const auto now = std::chrono::steady_clock::now();
   const bool decoded_fresh = decoded_video_fresh(view.snapshot, now);
   const char* scroll_reason = region_reason(frame, region);
-  if (media.region_selecting)
-    scroll_reason = "Confirm or cancel the region first.";
+  if (media.region_selecting) scroll_reason = "请先确认或取消当前选区。";
   if (scroll_reason == nullptr && !decoded_fresh)
-    scroll_reason = "等待有效解码画面";
+    scroll_reason = "正在等待解码后的视频画面。";
   if (!media.scroll_active &&
-      media_menu_item("Start scrolling screenshot", scroll_reason == nullptr,
+      media_menu_item("开始滚动截图", scroll_reason == nullptr,
                       scroll_reason)) {
     const bool wheel_mode = control_ready_for_wheel_scroll(
         view.snapshot, ui.connection.capture_only);
@@ -549,41 +551,40 @@ void append_media_menu(UiState& ui, const SessionView& view,
                                               : ScrollCaptureMode::passive;
     const FrameCrop scroll_crop = media.saved_region.value_or(FrameCrop{});
     if (recording.start_scroll(*view.frame, scroll_crop, mode)) {
+      media.displayed_scroll_error.clear();
       clear_scroll_ui(media);
       media.scroll_active = true;
       media.scroll_passive = !wheel_mode;
       if (wheel_mode) {
         actions.add(action(UiActionKind::activate_control));
-        set_media_notice(media, "Scrolling capture started.", false);
+        set_media_notice(media, "已开始滚动截图，请向下滚动。", false);
       } else {
         set_media_notice(
-            media,
-            "Passive scrolling started. Scroll downward inside the selected "
-            "content region, then click Finish.",
+            media, "请在目标电脑上向下滚动选区内的内容，结束后选择「完成」。",
             false);
       }
       ImGui::CloseCurrentPopup();
     } else {
       const auto scroll = recording.status();
-      const std::string busy = std::string("Scrolling capture is ") +
+      const std::string busy = std::string("滚动截图状态：") +
                                scroll_state_name(scroll.scroll_state);
       notice_failure(media,
                      scroll.scroll_state == ScrollCaptureState::idle
                          ? scroll.scroll_error
                          : busy,
-                     "Could not start scrolling capture.");
+                     "无法启动滚动截图。");
     }
   }
-  if (media.scroll_active && ImGui::MenuItem("Finish scrolling screenshot")) {
+  if (media.scroll_active && ImGui::MenuItem("完成滚动截图")) {
     if (recording.finish_scroll())
       clear_scroll_ui(media);
     else
       notice_failure(media,
-                     std::string("Scrolling capture is ") +
+                     std::string("滚动截图状态：") +
                          scroll_state_name(recording.status().scroll_state),
-                     "Scrolling capture is not ready to finish.");
+                     "当前无法完成滚动截图。");
   }
-  if (media.scroll_active && ImGui::MenuItem("Cancel scrolling screenshot")) {
+  if (media.scroll_active && ImGui::MenuItem("取消滚动截图")) {
     recording.cancel_scroll("menu");
     clear_scroll_ui(media);
     ImGui::CloseCurrentPopup();
@@ -646,7 +647,7 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
   auto& form = ui.connection;
   auto& share = ui.share;
   const bool loopback = std::strncmp(share.bind_address, "127.", 4) == 0;
-  section("Share this machine");
+  section("共享本机");
   if (!share.error.empty()) hint(share.error.c_str(), theme::error);
   if (share.phase == SharePhase::idle) {
     const bool have_capture =
@@ -659,12 +660,11 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
         form.selected_port >= 0 &&
         form.selected_port < static_cast<int>(form.ports.size());
     if (have_capture || have_serial)
-      hint(
-          have_capture
-              ? (have_serial
-                     ? "Remote clients can request video, control, or both."
-                     : "Video only. Remote keyboard and mouse are unavailable.")
-              : "Control only. The client must supply its own video.");
+      hint(have_capture
+               ? (have_serial
+                      ? "远程客户端可单独连接视频或键鼠控制，也可同时连接两者。"
+                      : "仅共享视频，远程客户端无法控制键盘和鼠标。")
+               : "仅共享键鼠控制，视频源由客户端提供。");
     if (have_capture) {
       const auto& mode =
           form.modes[static_cast<std::size_t>(form.selected_mode)];
@@ -672,10 +672,10 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
                                               relay::ModeSelection::advertised);
       const bool raw = relay::supports_mode(mode, VideoCodec::h264,
                                             relay::ModeSelection::advertised);
-      field("Video");
+      field("视频");
       ImGui::TextWrapped("%s", mode_label(mode).c_str());
       if (!raw && !mjpeg) {
-        hint("No compatible encoding. Select another mode in Connect.",
+        hint("当前采集模式不支持共享。请在「连接」中选择其他模式。",
              theme::warn);
         return;
       }
@@ -683,7 +683,7 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
         share.encoding = 0;
       else if (share.encoding == 0)
         share.encoding = 1;
-      field("Encoding");
+      field("视频编码");
       if (ImGui::BeginCombo("##encoding", kShareEncodings[share.encoding])) {
         for (int i = 0; i < static_cast<int>(std::size(kShareEncodings)); ++i) {
           if ((i == 0 && !mjpeg) || (i != 0 && !raw)) continue;
@@ -694,74 +694,69 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
       }
     }
     if (have_serial) {
-      field("Control");
+      field("键鼠控制");
       ImGui::TextWrapped(
           "%s", form.ports[static_cast<std::size_t>(form.selected_port)]
                     .name.c_str());
     }
     if (!have_capture && !have_serial) {
-      hint("Choose a local capture device or serial port in Connect.");
-      if (ImGui::Button("Choose devices")) form.page = ConnectionPage::connect;
+      hint("请在「连接」中选择本地采集设备或串口。");
+      if (ImGui::Button("选择设备")) form.page = ConnectionPage::connect;
       return;
     }
-    section("Network");
-    field("Bind address");
-    ImGui::InputTextWithHint("##bind", "Local IPv4 address", share.bind_address,
+    section("网络设置");
+    field("监听地址");
+    ImGui::InputTextWithHint("##bind", "本机 IPv4 地址", share.bind_address,
                              sizeof(share.bind_address));
-    port_field("Control port", share.control_port);
-    if (have_capture) port_field("Video port", share.video_port);
+    port_field("控制端口", share.control_port);
+    if (have_capture) port_field("视频端口", share.video_port);
     const bool ports_ok = relay_port_ok(share.control_port) &&
                           (!have_capture || relay_port_ok(share.video_port));
     const bool source_pending = form.draft_video != form.video_source ||
                                 form.draft_control != form.control_target;
     const char* reason =
-        view.captured   ? "Release input before sharing."
-        : view.retiring ? "Stopping previous session..."
+        view.captured   ? "请先释放键鼠控制。"
+        : view.retiring ? "正在结束上一会话…"
         : view.relay_video_open || view.relay_control_open
-            ? "Disconnect the relay first."
-        : source_pending ? "Apply the connection changes first."
+            ? "请先断开中继连接。"
+        : source_pending ? "请先应用连接设置。"
         : have_capture && share.control_port == share.video_port
-            ? "Use different video and control ports."
-        : share.bind_address[0] == '\0' ? "Enter a bind address."
-        : !ports_ok                     ? "Enter a port from 1 to 65535."
+            ? "视频端口与控制端口不能相同。"
+        : share.bind_address[0] == '\0' ? "请输入监听地址。"
+        : !ports_ok                     ? "端口号的有效范围为 1 至 65535。"
                                         : nullptr;
     if (reason)
       hint(reason, theme::warn);
     else if (std::strncmp(share.bind_address, "127.", 4) == 0)
-      hint(
-          "Local only. Enter this computer's LAN address to allow "
-          "remote connections.",
-          theme::warn);
+      hint("仅限本机访问。如需远程连接，请填写本机的局域网地址。", theme::warn);
     else if (std::strcmp(share.bind_address, "0.0.0.0") == 0)
-      hint("All network interfaces will accept connections.", theme::warn);
+      hint("所有网络接口均可接受连接。", theme::warn);
     else
-      hint("Remote clients connect to the bind address and control port.");
-    if (action_button("Start sharing", reason == nullptr, reason, true))
+      hint("客户端需使用此监听地址和控制端口连接。");
+    if (action_button("开始共享", reason == nullptr, reason, true))
       actions.add(action(UiActionKind::start_share));
   } else {
     if (share.phase == SharePhase::running) {
       ImGui::TextColored(theme::rgba(loopback ? theme::warn : theme::ok),
-                         "%s   %s:%d", loopback ? "Local only" : "Sharing",
+                         "%s   %s:%d", loopback ? "仅限本机" : "共享中",
                          share.bind_address, share.control_port);
       if (std::strcmp(share.bind_address, "0.0.0.0") == 0)
-        hint("All interfaces. Connect using this computer's LAN address.",
+        hint("正在监听所有网络接口。请在客户端填写本机的局域网地址。",
              theme::warn);
       if (loopback)
-        hint("Stop sharing and change the bind address to allow remote access.",
-             theme::warn);
-      if (ImGui::Button("Stop sharing"))
+        hint("如需远程访问，请停止共享并更改监听地址。", theme::warn);
+      if (ImGui::Button("停止共享"))
         actions.add(action(UiActionKind::stop_share));
-      section("Live status");
+      section("运行状态");
       ImGui::TextWrapped("%s", share.status.c_str());
     } else if (share.phase == SharePhase::starting) {
-      ImGui::TextUnformatted("Starting...");
-      if (ImGui::Button("Cancel"))
-        actions.add(action(UiActionKind::stop_share));
+      ImGui::TextUnformatted("正在启动共享…");
+      if (ImGui::Button("取消")) actions.add(action(UiActionKind::stop_share));
     } else {
-      ImGui::TextUnformatted("Stopping...");
+      ImGui::TextUnformatted("正在停止共享…");
     }
   }
-  hint("No authentication or encryption. Use a trusted LAN only.");
+  hint("共享连接未经身份验证或加密，请仅在可信局域网内使用。");
 }
 
 void connection_sources(UiState& ui, const SessionView& view,
@@ -773,55 +768,59 @@ void connection_sources(UiState& ui, const SessionView& view,
   const VideoSource shown_video = form.draft_video;
   const ControlTarget shown_control = form.draft_control;
 
-  if (view.retiring) ImGui::TextUnformatted("Stopping previous session...");
+  if (view.retiring) ImGui::TextUnformatted("正在结束上一会话…");
   ImGui::BeginDisabled(view.retiring);
-  section("Sources");
-  field("Video source");
-  if (ImGui::RadioButton("Local device", shown_video == VideoSource::local))
+  section("视频与控制");
+  field("视频源");
+  if (ImGui::RadioButton("本地设备", shown_video == VideoSource::local))
     form.draft_video = VideoSource::local;
   ImGui::SameLine();
-  if (ImGui::RadioButton("Relay##video", shown_video == VideoSource::relay))
+  if (ImGui::RadioButton("中继##video", shown_video == VideoSource::relay))
     form.draft_video = VideoSource::relay;
-  field("Control target");
-  if (ImGui::RadioButton("Local serial",
+  field("控制目标");
+  if (ImGui::RadioButton("本地串口",
                          shown_control == ControlTarget::local_serial))
     form.draft_control = ControlTarget::local_serial;
   ImGui::SameLine();
-  if (ImGui::RadioButton("Relay##control",
+  if (ImGui::RadioButton("中继##control",
                          shown_control == ControlTarget::relay))
     form.draft_control = ControlTarget::relay;
   ImGui::SameLine();
-  if (ImGui::RadioButton("None", shown_control == ControlTarget::none))
+  if (ImGui::RadioButton("仅查看", shown_control == ControlTarget::none))
     form.draft_control = ControlTarget::none;
-  ImGui::SetItemTooltip(
-      "Video and recording only; no serial "
-      "keyboard, mouse or keep-alive.");
+  ImGui::SetItemTooltip("仅预览和录制视频，禁用键鼠控制和防休眠功能。");
   const bool remote = shown_video == VideoSource::relay ||
                       shown_control == ControlTarget::relay;
   if (source_pending && !remote) {
-    if (action_button("Apply sources", !view.retiring,
-                      "Stopping previous session...", true)) {
+    const bool keep_video = form.video_source == VideoSource::local &&
+                            form.control_target != ControlTarget::relay &&
+                            !view.relay_control_open && !view.relay_video_open;
+    if (action_button("应用设置", !view.retiring, "正在结束上一会话…", true)) {
       form.video_source = shown_video;
       form.control_target = shown_control;
-      note_rebuild_ui(form);
-      actions.add(action(UiActionKind::rebuild_local));
+      if (keep_video) {
+        form.capture_only = shown_control == ControlTarget::none;
+        actions.add(action(UiActionKind::set_capture_only));
+      } else {
+        note_rebuild_ui(form);
+        actions.add(action(UiActionKind::rebuild_local));
+      }
     }
-    hint("Applying changes disconnects the current session.");
+    hint(keep_video ? "切换控制目标不会中断视频预览或录制。"
+                    : "应用设置将断开当前连接。");
   }
-  if (remote) section("Remote relay");
+  if (remote) section("中继设置");
   const bool both = shown_video == VideoSource::relay &&
                     shown_control == ControlTarget::relay;
-  if (both)
-    ImGui::Checkbox("Use one relay for video and control", &form.same_relay);
+  if (both) ImGui::Checkbox("视频与键鼠控制共用中继", &form.same_relay);
   const bool linked = both && form.same_relay;
   if (shown_video == VideoSource::relay) {
-    field(linked ? "Relay host" : "Video host");
-    ImGui::InputTextWithHint("##video_host", "IPv4 address", form.video_host,
+    field(linked ? "中继地址" : "视频中继地址");
+    ImGui::InputTextWithHint("##video_host", "IPv4 地址", form.video_host,
                              sizeof(form.video_host));
-    port_field(linked ? "Control port" : "Video control port",
-               form.video_control_port);
-    port_field("Video port", form.video_port);
-    field("Decode");
+    port_field(linked ? "控制端口" : "视频控制端口", form.video_control_port);
+    port_field("视频端口", form.video_port);
+    field("视频解码");
     if (ImGui::BeginCombo("##decode",
                           decoder_backend_label(config.decoder_backend))) {
       for (const auto backend : decoder_backends()) {
@@ -833,10 +832,10 @@ void connection_sources(UiState& ui, const SessionView& view,
     }
   }
   if (shown_control == ControlTarget::relay && !linked) {
-    field("Control host");
-    ImGui::InputTextWithHint("##control_host", "IPv4 address",
-                             form.control_host, sizeof(form.control_host));
-    port_field("Control port", form.control_relay_port);
+    field("控制中继地址");
+    ImGui::InputTextWithHint("##control_host", "IPv4 地址", form.control_host,
+                             sizeof(form.control_host));
+    port_field("控制端口", form.control_relay_port);
   }
   if (remote) {
     const bool video_ports_ok = shown_video != VideoSource::relay ||
@@ -849,22 +848,22 @@ void connection_sources(UiState& ui, const SessionView& view,
         (shown_video == VideoSource::relay && !form.video_host[0]) ||
         (shown_control == ControlTarget::relay && !linked &&
          !form.control_host[0]);
-    const char* reason = view.retiring ? "Stopping previous session..."
-                         : missing     ? "Enter the relay host address."
+    const char* reason = view.retiring ? "正在结束上一会话…"
+                         : missing     ? "请输入中继地址。"
                          : !video_ports_ok || !control_port_ok
-                             ? "Enter a port from 1 to 65535."
+                             ? "端口号的有效范围为 1 至 65535。"
                          : shown_video == VideoSource::relay &&
                                  form.video_control_port == form.video_port
-                             ? "Use different video and control ports."
+                             ? "视频端口与控制端口不能相同。"
                              : nullptr;
     const bool relay_open = view.relay_video_open || view.relay_control_open;
     if (reason)
       hint(reason, theme::warn);
     else if (source_pending &&
              (relay_open || view.video.ready || view.control.ready))
-      hint("Connecting will replace the current session.");
-    if (action_button(relay_open ? "Reconnect" : "Connect relay", !reason,
-                      reason, true)) {
+      hint("建立新连接将结束当前会话。");
+    if (action_button(relay_open ? "重新连接" : "连接中继", !reason, reason,
+                      true)) {
       if (linked) {
         std::snprintf(form.control_host, sizeof(form.control_host), "%s",
                       form.video_host);
@@ -876,20 +875,23 @@ void connection_sources(UiState& ui, const SessionView& view,
     }
     if (relay_open) {
       ImGui::SameLine();
-      if (ImGui::Button("Disconnect relay"))
+      if (ImGui::Button("断开中继"))
         actions.add(action(UiActionKind::disconnect_relay));
     }
     if (view.video.error == "UDP session expired" ||
         view.control.error == "UDP session expired")
-      hint(
-          "Check that Share is running on the remote LAN address and both "
-          "control ports match.",
-          theme::warn);
+      hint("请确认远端已在局域网地址上启用共享，且两端的控制端口一致。",
+           theme::warn);
   }
   ImGui::EndDisabled();
   if (shown_video == VideoSource::local ||
       shown_control == ControlTarget::local_serial) {
-    section("Local devices");
+    section("本地设备");
+    if (shown_video == VideoSource::local && !source_pending &&
+        !view.retiring &&
+        action_button(form.scanning ? "正在扫描…" : "刷新设备列表",
+                      !form.scanning, "扫描进行中"))
+      actions.add(action(UiActionKind::refresh_devices));
     if (ImGui::BeginTable("connections", 2,
                           ImGuiTableFlags_SizingStretchProp)) {
       ImGui::TableSetupColumn("setting", ImGuiTableColumnFlags_WidthFixed,
@@ -900,7 +902,7 @@ void connection_sources(UiState& ui, const SessionView& view,
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Capture device");
+        ImGui::TextDisabled("采集设备");
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.F);
         if (ImGui::BeginCombo("##capture_device",
@@ -910,7 +912,7 @@ void connection_sources(UiState& ui, const SessionView& view,
                                   ? form.devices[static_cast<std::size_t>(
                                                      form.selected_device)]
                                         .display_name.c_str()
-                                  : "Select device")) {
+                                  : "选择采集设备")) {
           for (int i = 0; i < static_cast<int>(form.devices.size()); ++i) {
             if (ImGui::Selectable(form.devices[static_cast<std::size_t>(i)]
                                       .display_name.c_str(),
@@ -931,14 +933,14 @@ void connection_sources(UiState& ui, const SessionView& view,
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Capture mode");
+        ImGui::TextDisabled("采集模式");
         ImGui::TableSetColumnIndex(1);
         const std::string mode_preview =
             form.selected_mode >= 0 &&
                     form.selected_mode < static_cast<int>(form.modes.size())
                 ? mode_label(
                       form.modes[static_cast<std::size_t>(form.selected_mode)])
-                : std::string("Select mode");
+                : std::string("选择采集模式");
         ImGui::SetNextItemWidth(-1.F);
         if (ImGui::BeginCombo("##capture_mode", mode_preview.c_str())) {
           mode_choices(form.modes, form.selected_mode);
@@ -949,9 +951,9 @@ void connection_sources(UiState& ui, const SessionView& view,
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Serial port");
+        ImGui::TextDisabled("串口");
         ImGui::TableSetColumnIndex(1);
-        const char* port_preview = "Select port";
+        const char* port_preview = "选择串口";
         if (form.selected_port >= 0 &&
             form.selected_port < static_cast<int>(form.ports.size()))
           port_preview =
@@ -973,7 +975,7 @@ void connection_sources(UiState& ui, const SessionView& view,
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Baud rate");
+        ImGui::TextDisabled("波特率");
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-1.F);
         baud_combo(config.serial_baud_rate);
@@ -985,16 +987,16 @@ void connection_sources(UiState& ui, const SessionView& view,
         form.selected_device < static_cast<int>(form.devices.size()) &&
         form.selected_mode >= 0 &&
         form.selected_mode < static_cast<int>(form.modes.size());
-    const char* preview_reason =
-        source_pending  ? "Apply the video source and control target first."
-        : view.retiring ? "Stopping previous session..."
-                        : "Select a capture device and mode.";
+    const char* preview_reason = source_pending
+                                     ? "请先应用视频源和控制目标设置。"
+                                 : view.retiring ? "正在结束上一会话…"
+                                                 : "请选择采集设备和采集模式。";
     if (shown_video == VideoSource::local &&
-        action_button("Start preview", preview_ready, preview_reason, true)) {
+        action_button("开始预览", preview_ready, preview_reason, true)) {
       const auto& device =
           form.devices[static_cast<std::size_t>(form.selected_device)];
       if (form.screen2_open && device.stable_id == form.second_device_id) {
-        set_media_notice(ui.media, "That device is in use by screen 2.", true);
+        set_media_notice(ui.media, "该采集设备已用于副屏。", true);
       } else {
         form.close_connections_when_ready = true;
         form.primary_device_id = device.stable_id;
@@ -1009,31 +1011,29 @@ void connection_sources(UiState& ui, const SessionView& view,
           !source_pending && form.selected_port >= 0 &&
           form.selected_port < static_cast<int>(form.ports.size());
       const char* serial_reason =
-          source_pending ? "Apply the video source and control target first."
-                         : "Select a serial port.";
-      if (action_button("Connect serial", port_ready, serial_reason, true)) {
+          source_pending ? "请先应用视频源和控制目标设置。" : "请选择串口。";
+      if (action_button("连接串口", port_ready, serial_reason, true)) {
         form.close_connections_when_ready = true;
         actions.add(action(UiActionKind::connect_serial));
       }
       if (view.snapshot.control.state != ControlConnectionState::disconnected) {
         ImGui::SameLine();
-        if (ImGui::Button("Disconnect serial"))
+        if (ImGui::Button("断开串口"))
           actions.add(action(UiActionKind::disconnect_serial));
       }
-      ImGui::Checkbox("Connect serial on startup", &config.auto_connect_serial);
+      ImGui::Checkbox("启动时自动连接串口", &config.auto_connect_serial);
     }
-    if (shown_video == VideoSource::local &&
-        ImGui::CollapsingHeader("Second screen")) {
-      hint("Screen 2 uses relative mouse mode.");
+    if (shown_video == VideoSource::local && ImGui::CollapsingHeader("副屏")) {
+      hint("副屏仅支持相对鼠标模式。");
       if (!form.screen2_open) {
-        if (ImGui::BeginCombo("Screen 2 device",
+        if (ImGui::BeginCombo("副屏采集设备",
                               form.selected_device2 >= 0 &&
                                       form.selected_device2 <
                                           static_cast<int>(form.devices.size())
                                   ? form.devices[static_cast<std::size_t>(
                                                      form.selected_device2)]
                                         .display_name.c_str()
-                                  : "Select device")) {
+                                  : "选择采集设备")) {
           for (int i = 0; i < static_cast<int>(form.devices.size()); ++i) {
             if (form.devices[static_cast<std::size_t>(i)].stable_id ==
                 form.primary_device_id)
@@ -1053,14 +1053,14 @@ void connection_sources(UiState& ui, const SessionView& view,
           ImGui::EndCombo();
         }
         if (ImGui::BeginCombo(
-                "Screen 2 mode",
+                "副屏采集模式",
                 form.selected_mode2 >= 0 &&
                         form.selected_mode2 <
                             static_cast<int>(form.modes2.size())
                     ? mode_label(form.modes2[static_cast<std::size_t>(
                                      form.selected_mode2)])
                           .c_str()
-                    : "Select mode")) {
+                    : "选择采集模式")) {
           mode_choices(form.modes2, form.selected_mode2);
           ImGui::EndCombo();
         }
@@ -1070,21 +1070,19 @@ void connection_sources(UiState& ui, const SessionView& view,
             form.selected_mode2 >= 0 &&
             form.selected_mode2 < static_cast<int>(form.modes2.size());
         const char* screen2_reason =
-            source_pending  ? "Apply the video source and control target first."
-            : view.retiring ? "Stopping previous session..."
-                            : "Select a screen 2 device and mode.";
-        if (action_button("Open screen 2", screen2_ready, screen2_reason,
-                          true)) {
+            source_pending  ? "请先应用视频源和控制目标设置。"
+            : view.retiring ? "正在结束上一会话…"
+                            : "请选择副屏采集设备和采集模式。";
+        if (action_button("打开副屏", screen2_ready, screen2_reason, true)) {
           if (form.devices[static_cast<std::size_t>(form.selected_device2)]
                   .stable_id == form.primary_device_id) {
-            set_media_notice(ui.media,
-                             "Screen 2 must use a different capture device.",
+            set_media_notice(ui.media, "主屏与副屏不能使用同一采集设备。",
                              true);
           } else {
             actions.add(action(UiActionKind::open_screen2));
           }
         }
-      } else if (ImGui::Button("Close screen 2")) {
+      } else if (ImGui::Button("关闭副屏")) {
         actions.add(action(UiActionKind::close_screen2));
       }
     }
@@ -1093,8 +1091,8 @@ void connection_sources(UiState& ui, const SessionView& view,
 
 void connection_input(UiState& ui, UiActions& actions) {
   auto& config = *ui.config;
-  section("Mouse mode");
-  if (ImGui::RadioButton("Absolute",
+  section("鼠标模式");
+  if (ImGui::RadioButton("绝对定位",
                          config.mouse_mode == MouseMode::absolute)) {
     config.mouse_mode = MouseMode::absolute;
     auto mode = action(UiActionKind::set_mouse_mode);
@@ -1102,7 +1100,7 @@ void connection_input(UiState& ui, UiActions& actions) {
     actions.add(std::move(mode));
   }
   ImGui::SameLine();
-  if (ImGui::RadioButton("Relative",
+  if (ImGui::RadioButton("相对移动",
                          config.mouse_mode == MouseMode::relative)) {
     config.mouse_mode = MouseMode::relative;
     auto mode = action(UiActionKind::set_mouse_mode);
@@ -1110,7 +1108,7 @@ void connection_input(UiState& ui, UiActions& actions) {
     actions.add(std::move(mode));
   }
   ImGui::BeginDisabled(config.mouse_mode != MouseMode::relative);
-  field("Sensitivity");
+  field("鼠标灵敏度");
   float sensitivity = static_cast<float>(config.sensitivity);
   if (ImGui::SliderFloat("##sensitivity", &sensitivity, 0.1F, 4.F, "%.2fx")) {
     config.sensitivity = sensitivity;
@@ -1119,16 +1117,16 @@ void connection_input(UiState& ui, UiActions& actions) {
     actions.add(std::move(gain));
   }
   ImGui::EndDisabled();
-  section("Release keyboard and mouse");
+  section("键鼠释放键");
   ImGui::SetNextItemWidth(-1.F);
   const auto previous_host = config.host_scancode;
 #if defined(__APPLE__)
-  const char* host_names[] = {"Host: Right Command", "Host: Right Control"};
+  const char* host_names[] = {"右 Command", "右 Control"};
   int host = config.host_scancode == 228 ? 1 : 0;
   if (ImGui::Combo("##host", &host, host_names, 2))
     config.host_scancode = host == 0 ? 231 : 228;
 #else
-  const char* host_names[] = {"Host: Right Control", "Host: Right GUI"};
+  const char* host_names[] = {"右 Control", "右 GUI"};
   int host = config.host_scancode == 231 ? 1 : 0;
   if (ImGui::Combo("##host", &host, host_names, 2))
     config.host_scancode = host == 0 ? 228 : 231;
@@ -1138,7 +1136,7 @@ void connection_input(UiState& ui, UiActions& actions) {
     host_key.usage = config.host_scancode;
     actions.add(std::move(host_key));
   }
-  hint("Press the Host key to return control to this computer.");
+  hint("按下释放键可将键鼠控制切回本机。");
 }
 
 void append_connections(UiState& ui, const SessionView& view,
@@ -1164,7 +1162,7 @@ void append_connections(UiState& ui, const SessionView& view,
   ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
                       {std::round(.25F * em), std::round(.24F * em)});
   const bool visible = ImGui::Begin(
-      "Connections", &form.open_connections,
+      "连接设置", &form.open_connections,
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
   if (!visible) {
@@ -1196,13 +1194,13 @@ void append_connections(UiState& ui, const SessionView& view,
     if (selected) theme::pop_primary_button();
   };
   ImGui::BeginDisabled(sharing);
-  page(ConnectionPage::connect, "Connect");
+  page(ConnectionPage::connect, "连接");
   ImGui::EndDisabled();
   ImGui::SameLine();
-  page(ConnectionPage::share, sharing ? "Sharing" : "Share");
+  page(ConnectionPage::share, sharing ? "共享中" : "共享");
   ImGui::SameLine();
   ImGui::BeginDisabled(sharing);
-  page(ConnectionPage::input, "Input");
+  page(ConnectionPage::input, "输入");
   ImGui::EndDisabled();
   ImGui::Spacing();
   ImGui::BeginDisabled(view.captured);
@@ -1225,34 +1223,27 @@ void append_connections(UiState& ui, const SessionView& view,
       ImGui::SameLine();
       ImGui::TextWrapped("%s", link_status_text(link).c_str());
     };
-    status("Video", view.video);
+    status("视频", view.video);
     if (form.control_target != ControlTarget::none) {
       if (view.video.error.empty() && view.control.error.empty() &&
           width > 32 * em)
         ImGui::SameLine(width * .5F);
-      status("Control", view.control);
+      status("键鼠控制", view.control);
     }
     connection_sources(ui, view, actions);
   }
   ImGui::EndDisabled();
-  const auto window_pos = ImGui::GetWindowPos();
-  const auto window_size = ImGui::GetWindowSize();
-  form.panel_shown = true;
-  form.panel_x = window_pos.x - viewport->Pos.x;
-  form.panel_y = window_pos.y - viewport->Pos.y;
-  form.panel_w = window_size.x;
-  form.panel_h = window_size.y;
   ImGui::End();
   ImGui::PopStyleVar(5);
 }
 
 const char* host_key_name(std::uint16_t code) {
 #if defined(__APPLE__)
-  if (code == 231) return "Right Command";
-  if (code == 228) return "Right Control";
+  if (code == 231) return "右 Command";
+  if (code == 228) return "右 Control";
 #else
-  if (code == 228) return "Right Control";
-  if (code == 231) return "Right GUI";
+  if (code == 228) return "右 Control";
+  if (code == 231) return "右 GUI";
 #endif
   return "Host";
 }
@@ -1280,14 +1271,13 @@ void open_tool(UiState& ui, ToolPage page) {
 
 const char* input_reason(const UiState& ui, const SessionView& view) {
   if (ui.share.phase != SharePhase::idle)
-    return "Stop sharing to control this machine locally.";
-  if (ui.connection.capture_only)
-    return "Choose a control target in Connections.";
+    return "共享期间无法使用本地键鼠控制。";
+  if (ui.connection.capture_only) return "请在「连接设置」中选择控制目标。";
   if (view.snapshot.text_paste_active)
-    return "Wait for typing to finish or cancel it.";
-  if (!view.snapshot.video_fresh) return "Waiting for fresh video.";
+    return "请等待模拟输入完成，或取消当前输入。";
+  if (!view.snapshot.video_fresh) return "正在等待实时视频。";
   if (!control_ready_for_wheel_scroll(view.snapshot, false))
-    return "Wait for control and USB to be ready.";
+    return "请确认控制连接和目标电脑的 USB 接口已就绪。";
   return nullptr;
 }
 
@@ -1297,33 +1287,33 @@ void append_command_menus(UiState& ui, const SessionView& view,
   const bool sharing = ui.share.phase != SharePhase::idle;
   if (quick) {
     ImGui::TextColored(theme::rgba(theme::highlight), "KVMux");
-    ImGui::TextDisabled("Host key   %s", host_key_name(config.host_scancode));
+    ImGui::TextDisabled("释放键   %s", host_key_name(config.host_scancode));
     ImGui::Separator();
-    if (ImGui::MenuItem(sharing ? "Sharing status" : "Connections..."))
+    if (ImGui::MenuItem(sharing ? "共享状态" : "连接设置…"))
       open_settings(ui,
                     sharing ? ConnectionPage::share : ConnectionPage::connect);
-    if (!sharing && ImGui::MenuItem("Share this machine..."))
+    if (!sharing && ImGui::MenuItem("共享本机…"))
       open_settings(ui, ConnectionPage::share);
-    if (media_menu_item("Screenshot: Full screen", view.valid_visible_cpu_frame,
+    if (media_menu_item("全屏截图", view.valid_visible_cpu_frame,
                         frame_reason(view.valid_visible_cpu_frame)))
       queue_screenshot(ui.media, ui.recording->snapshot(*view.frame));
     ImGui::Separator();
   } else if (ImGui::BeginMenu("连接")) {
-    if (ImGui::MenuItem("Connections...", nullptr, false, !sharing))
+    if (ImGui::MenuItem("连接设置…", nullptr, false, !sharing))
       open_settings(ui, ConnectionPage::connect);
-    if (ImGui::MenuItem(sharing ? "Sharing status" : "Share this machine..."))
+    if (ImGui::MenuItem(sharing ? "共享状态" : "共享本机…"))
       open_settings(ui, ConnectionPage::share);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("显示")) {
-    ImGui::MenuItem("VSync", nullptr, &config.vsync);
-    if (ImGui::BeginMenu("Color")) {
+    ImGui::MenuItem("垂直同步", nullptr, &config.vsync);
+    if (ImGui::BeginMenu("色彩")) {
       const std::pair<const char*, ColorOverride> colors[] = {
-          {"Automatic", ColorOverride::automatic},
-          {"BT.601 limited", ColorOverride::bt601_limited},
-          {"BT.601 full", ColorOverride::bt601_full},
-          {"BT.709 limited", ColorOverride::bt709_limited},
-          {"BT.709 full", ColorOverride::bt709_full},
+          {"自动", ColorOverride::automatic},
+          {"BT.601 有限范围", ColorOverride::bt601_limited},
+          {"BT.601 全范围", ColorOverride::bt601_full},
+          {"BT.709 有限范围", ColorOverride::bt709_limited},
+          {"BT.709 全范围", ColorOverride::bt709_full},
       };
       for (const auto& [label, value] : colors) {
         if (ImGui::MenuItem(label, nullptr, config.color_override == value))
@@ -1331,11 +1321,11 @@ void append_command_menus(UiState& ui, const SessionView& view,
       }
       ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Target aspect")) {
+    if (ImGui::BeginMenu("目标宽高比")) {
       const bool preview = view.snapshot.input_state == InputState::preview;
       ImGui::BeginDisabled(!preview);
       const std::pair<const char*, TargetAspect> aspects[] = {
-          {"Full frame", TargetAspect::full_frame},
+          {"完整画面", TargetAspect::full_frame},
           {"16:9", TargetAspect::ratio_16_9},
           {"16:10", TargetAspect::ratio_16_10},
           {"4:3", TargetAspect::ratio_4_3},
@@ -1345,45 +1335,44 @@ void append_command_menus(UiState& ui, const SessionView& view,
           config.target_aspect = value;
         if (!preview &&
             ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip("%s", "先回到预览再改目标比例");
+          ImGui::SetTooltip("%s", "请在预览模式下更改目标宽高比。");
       }
       ImGui::EndDisabled();
       ImGui::EndMenu();
     }
     ImGui::Separator();
-    if (ImGui::MenuItem(ui.overlay.fullscreen ? "Exit fullscreen"
-                                              : "Fullscreen")) {
-      ui.overlay.fullscreen = !ui.overlay.fullscreen;
-      SDL_SetWindowFullscreen(ui.window, ui.overlay.fullscreen);
+    if (ImGui::MenuItem(ui.overlay.fullscreen ? "退出全屏" : "全屏", "F11")) {
+      if (SDL_SetWindowFullscreen(ui.window, !ui.overlay.fullscreen))
+        ui.overlay.fullscreen = !ui.overlay.fullscreen;
     }
-    ImGui::MenuItem("Status overlay", nullptr, &ui.overlay.show_status);
+    ImGui::MenuItem("显示状态栏", nullptr, &ui.overlay.show_status);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("输入")) {
-    if (ImGui::MenuItem("Keyboard and mouse...", nullptr, false, !sharing))
+    if (ImGui::MenuItem("键盘与鼠标…", nullptr, false, !sharing))
       open_settings(ui, ConnectionPage::input);
     const bool control = !sharing && !ui.connection.capture_only;
-    if (ImGui::MenuItem("Keep target awake", nullptr, &config.keep_alive,
+    if (ImGui::MenuItem("防止目标电脑休眠", nullptr, &config.keep_alive,
                         control))
       actions.add(action(UiActionKind::set_keep_alive));
     ImGui::Separator();
-    ImGui::TextDisabled("SIMULATED TYPING");
-    const char* reason = sharing ? "Stop sharing first."
-                         : ui.connection.capture_only
-                             ? "Choose a control target first."
-                             : nullptr;
-    if (media_menu_item("Type ASCII...", !reason, reason)) ui.paste.open = true;
+    ImGui::TextDisabled("模拟输入");
+    const char* reason = sharing                      ? "请先停止本机共享。"
+                         : ui.connection.capture_only ? "请选择控制目标。"
+                                                      : nullptr;
+    if (media_menu_item("输入 ASCII 文本…", !reason, reason))
+      ui.paste.open = true;
     if (!reason && (view.relay_control_open ||
                     ui.connection.control_target == ControlTarget::relay))
-      reason = "Windows hex typing requires a local serial connection.";
-    if (media_menu_item("Chinese paste (Windows hex)...", !reason, reason))
+      reason = "Windows 十六进制输入仅支持本地串口连接。";
+    if (media_menu_item("粘贴中文（Windows 十六进制）…", !reason, reason))
       ui.paste.hex_open = true;
     ImGui::Separator();
-    ImGui::TextDisabled("SEND TO TARGET");
+    ImGui::TextDisabled("系统快捷键");
     const auto* blocked = input_reason(ui, view);
-    if (media_menu_item("Send Ctrl+Alt+Del", !blocked, blocked))
+    if (media_menu_item("发送 Ctrl+Alt+Del", !blocked, blocked))
       queue_special(actions, SpecialKeys::control_alt_delete);
-    if (media_menu_item("Send Alt+Tab", !blocked, blocked))
+    if (media_menu_item("发送 Alt+Tab", !blocked, blocked))
       queue_special(actions, SpecialKeys::alt_tab);
     ImGui::EndMenu();
   }
@@ -1392,25 +1381,20 @@ void append_command_menus(UiState& ui, const SessionView& view,
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("工具")) {
-    if (ImGui::MenuItem("连接检查   Doctor..."))
-      open_tool(ui, ToolPage::doctor);
-    if (ImGui::MenuItem("实时诊断   Diagnostics", nullptr,
-                        &ui.overlay.diagnostics_open)) {
+    if (ImGui::MenuItem("连接检查")) open_tool(ui, ToolPage::doctor);
+    if (ImGui::MenuItem("实时诊断", nullptr, &ui.overlay.diagnostics_open)) {
       ui.tool = ToolPage::none;
       ui.connection.open_connections = false;
     }
     ImGui::Separator();
-    if (ImGui::MenuItem(ui.benchmark.worker.valid()
-                            ? "性能测试   Benchmark (running)..."
-                            : "性能测试   Benchmark..."))
+    if (ImGui::MenuItem(ui.benchmark.worker.valid() ? "编解码性能测试（进行中）"
+                                                    : "编解码性能测试…"))
       open_tool(ui, ToolPage::benchmark);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("帮助")) {
-    if (ImGui::MenuItem("快速上手   Quick guide..."))
-      open_tool(ui, ToolPage::guide);
-    if (ImGui::MenuItem("关于   About KVMux..."))
-      open_tool(ui, ToolPage::about);
+    if (ImGui::MenuItem("快速上手")) open_tool(ui, ToolPage::guide);
+    if (ImGui::MenuItem("关于 KVMux")) open_tool(ui, ToolPage::about);
     ImGui::EndMenu();
   }
 }
@@ -1422,22 +1406,25 @@ void sync_media_feedback(UiState& ui, const RecordingStatus& media_status) {
   if (media_status.last_recording_path != media.displayed_recording_path) {
     media.displayed_recording_path = media_status.last_recording_path;
     if (!media.displayed_recording_path.empty())
-      set_media_notice(media,
-                       "Recording saved: " +
-                           media.displayed_recording_path.filename().string(),
-                       false);
+      set_media_notice(
+          media,
+          "录屏已保存：" + media.displayed_recording_path.filename().string(),
+          false);
   }
   if (media_status.error != media.displayed_recording_error) {
     media.displayed_recording_error = media_status.error;
     if (!media_status.error.empty())
-      set_media_notice(media, media_status.error, true);
+      set_media_notice(media, media_status.error, true,
+                       NoticeSource::recording);
+    else
+      clear_notice(media, NoticeSource::recording);
   }
   if (media_status.snapshot_error != media.displayed_snapshot_error) {
     media.displayed_snapshot_error = media_status.snapshot_error;
     if (!media.displayed_snapshot_error.empty()) {
       media.snapshot_queued = false;
-      set_media_notice(
-          media, "Screenshot error: " + media.displayed_snapshot_error, true);
+      set_media_notice(media, "截图失败：" + media.displayed_snapshot_error,
+                       true);
     }
   }
   if (media_status.last_snapshot_path != media.displayed_snapshot_path) {
@@ -1445,18 +1432,17 @@ void sync_media_feedback(UiState& ui, const RecordingStatus& media_status) {
     if (!media.displayed_snapshot_path.empty()) {
       media.snapshot_queued = false;
       if (media_status.snapshot_error.empty())
-        set_media_notice(media,
-                         "Screenshot saved: " +
-                             media.displayed_snapshot_path.filename().string(),
-                         false);
+        set_media_notice(
+            media,
+            "截图已保存：" + media.displayed_snapshot_path.filename().string(),
+            false);
     }
   }
   if (media_status.scroll_error != media.displayed_scroll_error) {
     media.displayed_scroll_error = media_status.scroll_error;
     if (!media.displayed_scroll_error.empty()) {
-      set_media_notice(
-          media, "Scrolling screenshot error: " + media.displayed_scroll_error,
-          true);
+      set_media_notice(media, "滚动截图失败：" + media.displayed_scroll_error,
+                       true);
       clear_scroll_ui(media);
       ui.recording->cancel_scroll("error");
     }
@@ -1466,7 +1452,7 @@ void sync_media_feedback(UiState& ui, const RecordingStatus& media_status) {
     if (!media.displayed_scroll_path.empty()) {
       if (media_status.scroll_error.empty())
         set_media_notice(media,
-                         "Scrolling screenshot saved: " +
+                         "滚动截图已保存：" +
                              media.displayed_scroll_path.filename().string(),
                          false);
       clear_scroll_ui(media);
@@ -1547,9 +1533,7 @@ void prepare_overlay_frame(UiState& ui, const SessionView& view) {
 UiActions draw_chrome(UiState& ui, const SessionView& view) {
   UiActions actions;
   const auto* viewport = ImGui::GetMainViewport();
-  const ImVec2 floating_menu_at = menu_icon_shown_pos(
-      ui.overlay, ui.connection, viewport->Size.x, viewport->Size.y);
-  ui.connection.panel_shown = false;
+  const ImVec2 floating_menu_at = ui.overlay.menu_icon.shown;
   const double now = ImGui::GetTime();
   const auto mouse = ImGui::GetIO().MousePos;
   const bool at_top = mouse.x >= viewport->Pos.x &&
@@ -1599,23 +1583,33 @@ UiActions draw_chrome(UiState& ui, const SessionView& view) {
         append_command_menus(ui, view, actions, true);
         ImGui::EndPopup();
       }
+      if ((ui.paste.open || ui.paste.hex_open) &&
+          ui.paste.hex_draft != ui.paste.hex_open) {
+        auto& paste = ui.paste;
+        paste.hex_draft = paste.hex_open;
+        paste.buffer.fill('\0');
+        paste.error = TextPasteError::none;
+        paste.cancel_reason = PasteCancelReason::none;
+        paste.removed = paste.clipboard_loaded_bytes =
+            paste.clipboard_loaded_characters = 0;
+      }
       if (ui.paste.open) {
-        ImGui::OpenPopup("Type ASCII");
+        ImGui::OpenPopup("输入 ASCII 文本");
         ui.paste.open = false;
       }
       if (ui.paste.hex_open) {
-        ImGui::OpenPopup("Chinese paste (Windows hex)");
+        ImGui::OpenPopup("粘贴中文（Windows 十六进制）");
         ui.paste.hex_open = false;
       }
       ImGui::SetNextWindowPos(
           {viewport->Pos.x + 8.F, viewport->Pos.y + ImGui::GetFrameHeight()});
       ImGui::SetNextWindowSize({std::min(600.F, viewport->Size.x - 16.F), 0.F});
-      if (ImGui::BeginPopup("Type ASCII")) {
+      if (ImGui::BeginPopup("输入 ASCII 文本")) {
         record_local_region(ui);
         append_text_paste(ui, view, actions);
         ImGui::EndPopup();
       }
-      if (ImGui::BeginPopup("Chinese paste (Windows hex)")) {
+      if (ImGui::BeginPopup("粘贴中文（Windows 十六进制）")) {
         record_local_region(ui);
         append_windows_hex_paste(ui, view, actions);
         ImGui::EndPopup();
@@ -1624,10 +1618,6 @@ UiActions draw_chrome(UiState& ui, const SessionView& view) {
       ImGui::EndMenuBar();
     }
     ImGui::End();
-  }
-  if (!ui.connection.panel_shown) {
-    ui.connection.panel_w = 0.F;
-    ui.connection.panel_h = 0.F;
   }
   return actions;
 }
@@ -1669,12 +1659,11 @@ UiActions draw_video(UiState& ui, const SessionView& view) {
     actions.add(action(UiActionKind::set_video_rect));
     const char* guide =
         ui.share.phase != SharePhase::idle
-            ? "Sharing session   ·   Connections > Sharing status"
+            ? "正在共享本机。请前往「连接 → 共享状态」查看详情。"
         : (view.relay_video_open || view.relay_control_open)
-            ? "Waiting for relay video   ·   工具 > Doctor"
-        : ui.connection.capture_only
-            ? "View only   ·   Choose a source and start preview"
-            : "选择视频源 → 开始预览 → 连接控制 → 点击画面开始控制";
+            ? "正在等待中继视频。请前往「工具 → 连接检查」查看连接状态。"
+        : ui.connection.capture_only ? "仅查看模式。请选择视频源并开始预览。"
+                                     : "请在「连接设置」中选择视频源并开始预览";
     constexpr float logo = 96.F;
     const ImVec2 text_size = ImGui::CalcTextSize(guide);
     const float block =
@@ -1711,7 +1700,7 @@ UiActions draw_video(UiState& ui, const SessionView& view) {
     }
   }
   if (ui.media.region_selecting && view.has_texture) {
-    constexpr const char* hint = "拖动选择区域，松开后点“确认”或回车，Esc 取消";
+    constexpr const char* hint = "拖动鼠标选择区域，按 Enter 确认或 Esc 取消";
     const auto hint_size = ImGui::CalcTextSize(hint);
     const ImVec2 pos{start.x + (video_size.x - hint_size.x) * 0.5F,
                      start.y + 36.F};
@@ -1723,9 +1712,9 @@ UiActions draw_video(UiState& ui, const SessionView& view) {
     const double now = ImGui::GetTime();
     const float alpha = static_cast<float>(
         std::clamp(3.0 - (now - ui.overlay.captured_at), 0.0, 1.0));
-    const char* hint = ui.config->host_scancode == 231
-                           ? "Captured - Right GUI/Command releases control"
-                           : "Captured - Right Control releases control";
+    char hint[128];
+    std::snprintf(hint, sizeof(hint), "已接管键鼠，按 %s 释放控制",
+                  host_key_name(ui.config->host_scancode));
     const auto size = ImGui::CalcTextSize(hint);
     const ImVec2 pos{start.x + (video_size.x - size.x) * .5F, start.y + 36.F};
     const auto wash = static_cast<std::uint8_t>(225.F * alpha);
@@ -1737,7 +1726,7 @@ UiActions draw_video(UiState& ui, const SessionView& view) {
   } else if (view.snapshot.input_state == InputState::preview &&
              view.has_texture && !input_reason(ui, view)) {
     char hint[128];
-    std::snprintf(hint, sizeof(hint), "点击画面开始控制，Host 键：%s",
+    std::snprintf(hint, sizeof(hint), "单击画面接管键鼠，按 %s 释放控制",
                   host_key_name(ui.config->host_scancode));
     const auto size = ImGui::CalcTextSize(hint);
     const ImVec2 pos{start.x + (video_size.x - size.x) * .5F, start.y + 36.F};
@@ -1756,40 +1745,40 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
   const auto* viewport = ImGui::GetMainViewport();
   const auto& d = view.diagnostics;
   const auto recording_state = ui.recording->status().state;
-  const char* place = "Local";
+  const char* place = "本地";
   if (ui.connection.video_source == VideoSource::relay &&
       ui.connection.control_target == ControlTarget::relay)
-    place = "LAN";
+    place = "局域网";
   else if (ui.connection.video_source == VideoSource::relay)
-    place = "LAN video";
+    place = "中继视频";
   else if (ui.connection.control_target == ControlTarget::relay)
-    place = "LAN control";
+    place = "中继控制";
   char left[160];
   if (recording_state == RecordingState::idle) {
     std::snprintf(left, sizeof(left), "%s · %s", place,
                   input_state_label(view.snapshot.input_state));
   } else {
-    std::snprintf(left, sizeof(left), "%s · %s · Rec:%s", place,
+    std::snprintf(left, sizeof(left), "%s · %s · 录屏：%s", place,
                   input_state_label(view.snapshot.input_state),
                   recording_state_label(recording_state));
   }
   if (ui.share.phase == SharePhase::running)
-    std::snprintf(left, sizeof(left), "Sharing   %s:%d", ui.share.bind_address,
+    std::snprintf(left, sizeof(left), "共享中   %s:%d", ui.share.bind_address,
                   ui.share.control_port);
   else if (view.captured && recording_state == RecordingState::idle)
-    std::snprintf(left, sizeof(left), "%s · Captured   |   %s to release",
-                  place, host_key_name(ui.config->host_scancode));
+    std::snprintf(left, sizeof(left), "%s · 已接管   |   按 %s 释放控制", place,
+                  host_key_name(ui.config->host_scancode));
   char right[96];
   if (ui.share.phase == SharePhase::running)
     std::snprintf(right, sizeof(right), "%s",
                   std::strncmp(ui.share.bind_address, "127.", 4) == 0
-                      ? "Local only"
-                      : "Listening");
+                      ? "仅限本机"
+                      : "监听中");
   else if (viewport->Size.x < 520.F)
     std::snprintf(right, sizeof(right), "%.1f fps", d.unique_present_fps);
   else
     std::snprintf(right, sizeof(right),
-                  "%s   ·   Decode %.1f   ·   Display %.1f fps",
+                  "%s   ·   解码 %.1f   ·   显示 %.1f fps",
                   view.resolution.c_str(), d.decode_fps, d.unique_present_fps);
   const bool pasting = view.snapshot.text_paste_active;
   const bool scrolling = ui.media.scroll_active && ui.media.scroll_passive;
@@ -1842,7 +1831,7 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
   if (pasting) {
     show_paste_progress(view.paste, view.snapshot.control);
     ImGui::SameLine();
-    if (ImGui::Button("Cancel typing")) {
+    if (ImGui::Button("取消输入")) {
       ui.paste.cancelled = true;
       ui.paste.buffer.fill('\0');
       ui.paste.removed = 0;
@@ -1862,35 +1851,34 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
     const char* const tracking_label = [&] {
       switch (rec.scroll_tracking) {
         case ScrollTrackingState::waiting:
-          return "waiting for scroll";
+          return "等待滚动";
         case ScrollTrackingState::settling:
-          return "settling...";
+          return "正在等待画面稳定…";
         case ScrollTrackingState::appended:
-          return "tracking";
+          return "正在拼接";
         case ScrollTrackingState::reverse:
-          return "scrolled up (ignored)";
+          return "已忽略向上滚动";
         case ScrollTrackingState::overlap_lost:
-          return "overlap lost - scroll back slowly";
+          return "无法匹配画面，请缓慢向上滚动";
       }
-      return "waiting for scroll";
+      return "等待滚动";
     }();
-    ImGui::Text("Scroll (passive): %ux%u px · %s", width, height,
-                tracking_label);
+    ImGui::Text("滚动截图：%u × %u 像素 · %s", width, height, tracking_label);
     if (!view.remote_input) {
       ImGui::SameLine();
-      if (ImGui::Button("Finish")) {
+      if (ImGui::Button("完成")) {
         if (ui.recording->finish_scroll()) {
           clear_scroll_ui(ui.media);
         } else {
           notice_failure(
               ui.media,
-              std::string("Scrolling capture is ") +
+              std::string("滚动截图状态：") +
                   scroll_state_name(ui.recording->status().scroll_state),
-              "Scrolling capture is not ready to finish.");
+              "当前无法完成滚动截图。");
         }
       }
       ImGui::SameLine();
-      if (ImGui::Button("Cancel")) {
+      if (ImGui::Button("取消")) {
         ui.recording->cancel_scroll("button");
         clear_scroll_ui(ui.media);
       }
@@ -1929,13 +1917,13 @@ void draw_one_banner(UiState& ui, const char* title, const std::string& text,
   }
   if (!remote) record_local_region(ui);
   const float close_width =
-      ImGui::CalcTextSize("Close").x + ImGui::GetStyle().FramePadding.x * 2.F;
+      ImGui::CalcTextSize("关闭").x + ImGui::GetStyle().FramePadding.x * 2.F;
   ImGui::PushTextWrapPos(ImGui::GetCursorPos().x +
                          ImGui::GetContentRegionAvail().x - close_width - 8.F);
   ImGui::TextUnformatted(text.c_str());
   ImGui::PopTextWrapPos();
   ImGui::SameLine();
-  if (ImGui::Button("Close")) dismissed = text;
+  if (ImGui::Button("关闭")) dismissed = text;
   if (error_bar) {
     const auto pos = ImGui::GetWindowPos();
     const auto size = ImGui::GetWindowSize();
@@ -1950,13 +1938,13 @@ void draw_one_banner(UiState& ui, const char* title, const std::string& text,
 void draw_banners(UiState& ui, const SessionView& view) {
   std::string errors;
   if (!view.snapshot.session_error.empty()) {
-    append_banner_line(errors, "Session error: " + view.snapshot.session_error);
+    append_banner_line(errors, "会话错误：" + view.snapshot.session_error);
   }
   if (!view.video.error.empty()) {
-    append_banner_line(errors, "Capture error: " + view.video.error);
+    append_banner_line(errors, "采集错误：" + view.video.error);
   }
   if (!view.control.error.empty()) {
-    append_banner_line(errors, "Control error: " + view.control.error);
+    append_banner_line(errors, "控制错误：" + view.control.error);
   }
   if (link_has_hint(view.video)) append_banner_line(errors, view.video.hint);
   if (link_has_hint(view.control))
@@ -1968,6 +1956,9 @@ void draw_banners(UiState& ui, const SessionView& view) {
       ui.overlay.chrome_visible ? ImGui::GetFrameHeight() : 0.F;
   float y = viewport->Pos.y + chrome + 8.F;
   const bool remote = view.remote_input;
+  if (ui.media.new_error || errors != ui.overlay.dismissed_errors)
+    ui.overlay.dismissed_errors.clear();
+  ui.media.new_error = false;
   draw_one_banner(ui, "Error banner", errors, ui.overlay.dismissed_errors,
                   remote, y, true);
   auto& media = ui.media;
@@ -1980,6 +1971,21 @@ void draw_banners(UiState& ui, const SessionView& view) {
   const auto* text = media.media_message.c_str();
   const auto size = ImGui::CalcTextSize(text, nullptr, false, width);
   const float x = viewport->Pos.x + (viewport->Size.x - size.x) * 0.5F;
+  const float gap = ImGui::GetFrameHeightWithSpacing();
+  const float reserve =
+      ui.overlay.show_status
+          ? ImGui::GetTextLineHeight() + 8.F +
+                (view.snapshot.text_paste_active ? gap : 0.F) +
+                (media.scroll_active && media.scroll_passive ? gap : 0.F)
+          : 0.F;
+  const float min_y = std::max(y, viewport->Pos.y + chrome + 68.F);
+  y = viewport->Pos.y + viewport->Size.y - reserve - size.y - 24.F;
+  while (y >= min_y && !overlay_fits(ui.overlay, {x - 12.F, y},
+                                     {size.x + 24.F, size.y + 16.F}))
+    y -= 8.F;
+  if (y < min_y) return;
+  ui.overlay.local_regions.push_back(
+      {x - 12.F, y, x + size.x + 12.F, y + size.y + 16.F});
   auto* draw = ImGui::GetForegroundDrawList();
   draw->AddRectFilled({x - 12.F, y}, {x + size.x + 12.F, y + size.y + 16.F},
                       theme::packed(theme::surface), 6.F);
@@ -1988,13 +1994,14 @@ void draw_banners(UiState& ui, const SessionView& view) {
 }
 
 namespace {
-void benchmark_panel(BenchmarkUi& bench) {
-  section("Local codec benchmark");
+void benchmark_panel(UiState& ui) {
+  auto& bench = ui.benchmark;
+  section("本机编解码性能测试");
   ImGui::TextUnformatted(
       "3840 x 2160   ·   60 fps   ·   40 Mbit/s   ·   300 frames");
   hint(
-      "Synthetic video only. Capture, network and display time are excluded. "
-      "Running this test can slow a live session.");
+      "测试使用合成视频，不计入采集、网络传输和显示耗时。测试期间可能影响实时预"
+      "览。");
   ImGui::Spacing();
   const bool running = bench.worker.valid();
   ImGui::BeginDisabled(running);
@@ -2012,18 +2019,19 @@ void benchmark_panel(BenchmarkUi& bench) {
   if (running) {
     char progress[64];
     int frames = bench.progress.load(std::memory_order_relaxed);
-    std::snprintf(progress, sizeof(progress), "%d / %d frames", frames,
+    std::snprintf(progress, sizeof(progress), "%d / %d 帧", frames,
                   benchmark_frames);
     ImGui::ProgressBar(static_cast<float>(frames) / benchmark_frames,
                        {-1.F, 0.F}, progress);
     if (bench.stop.stop_requested())
-      hint("Cancelling...");
-    else if (ImGui::Button("Cancel test"))
+      hint("正在取消测试…");
+    else if (ImGui::Button("取消测试"))
       bench.stop.request_stop();
     ImGui::SameLine();
-    ImGui::TextWrapped("Closing this panel keeps the test running.");
-  } else if (action_button(bench.result ? "Run again" : "Run benchmark", true,
+    ImGui::TextWrapped("关闭窗口后，测试将在后台继续运行。");
+  } else if (action_button(bench.result ? "重新测试" : "开始测试", true,
                            nullptr, true)) {
+    clear_notice(ui.media, NoticeSource::benchmark);
     bench.stop = std::stop_source{};
     bench.progress = 0;
     bench.result.reset();
@@ -2031,17 +2039,18 @@ void benchmark_panel(BenchmarkUi& bench) {
     bench.worker = std::async(std::launch::async, benchmark_codec, bench.codec,
                               std::ref(bench.progress), bench.stop.get_token());
   }
+  if (!running && bench.stop.stop_requested()) hint("测试已取消");
   if (!bench.error.empty()) hint(bench.error.c_str(), theme::warn);
   if (!bench.result) return;
   const auto& r = *bench.result;
-  section("Results");
+  section("测试结果");
   ImGui::TextColored(theme::rgba(theme::highlight),
-                     "%.2f fps    ·    %.2f ms median", r.fps,
+                     "平均帧率 %.2f fps    ·    中位耗时 %.2f ms", r.fps,
                      r.pipeline.p50_ms);
   if (ImGui::BeginTable(
           "latency", 4,
           ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
-    for (const char* column : {"Stage", "First (ms)", "P50 (ms)", "P95 (ms)"})
+    for (const char* column : {"处理阶段", "首帧 (ms)", "P50 (ms)", "P95 (ms)"})
       ImGui::TableSetupColumn(column);
     ImGui::TableHeadersRow();
     auto row = [](const char* title, StageTiming t) {
@@ -2053,101 +2062,95 @@ void benchmark_panel(BenchmarkUi& bench) {
         ImGui::Text("%.2f", value);
       }
     };
-    row("Encode", r.encode);
-    row("Decode", r.decode);
-    row("Pipeline", r.pipeline);
+    row("编码", r.encode);
+    row("解码", r.decode);
+    row("编解码总计", r.pipeline);
     ImGui::EndTable();
   }
-  hint(
-      "P50 is the median. P95 covers 95% of frames. Both exclude the first "
-      "frame.");
-  if (ImGui::CollapsingHeader("Encoder and decoder details")) {
+  hint("P50 为中位耗时，P95 为第 95 百分位耗时。两项统计均不含首帧。");
+  if (ImGui::CollapsingHeader("编解码器详情")) {
     ImGui::TextWrapped("%s", r.encoder.c_str());
     ImGui::TextWrapped("%s", r.decoder.c_str());
   }
 }
 
 void doctor_panel(UiState& ui, const SessionView& view) {
-  section("Live session check");
-  hint("Reads current status without opening devices or sending input.");
+  section("当前连接");
+  hint("仅查看当前状态，不会打开设备或发送按键。");
   auto check = [](const char* label, bool ready, const std::string& detail) {
     ImGui::Spacing();
     ImGui::TextColored(theme::rgba(ready ? theme::ok : theme::warn), "%s   %s",
-                       label, ready ? "Ready" : "Check");
+                       label, ready ? "就绪" : "需检查");
     ImGui::TextWrapped("%s", detail.c_str());
   };
   const bool sharing = ui.share.phase != SharePhase::idle;
   if (sharing) {
     const bool local = std::strncmp(ui.share.bind_address, "127.", 4) == 0;
     if (ui.share.phase != SharePhase::running)
-      hint(ui.share.phase == SharePhase::starting ? "Starting Share..."
-                                                  : "Stopping Share...");
+      hint(ui.share.phase == SharePhase::starting ? "正在启动共享…"
+                                                  : "正在停止共享…");
     else {
-      check("Listener", !local,
+      check("监听地址", !local,
             std::string(ui.share.bind_address) + ":" +
                 std::to_string(ui.share.control_port));
       if (local)
         hint(
-            "Only this computer can connect. Stop sharing and bind to this "
-            "computer's LAN address.");
+            "仅本机可连接。如需其他电脑接入，请停止共享并改用本机局域网地址。");
       else if (std::strcmp(ui.share.bind_address, "0.0.0.0") == 0)
-        hint(
-            "Use this computer's LAN address on the client. All interfaces are "
-            "listening.");
+        hint("正在监听所有网卡。客户端请填写本机的局域网地址。");
+      if (auto state = ui.share.capture_state)
+        check("视频采集", *state == CaptureState::streaming,
+              capture_state_label(*state));
+      if (auto state = ui.share.control_state)
+        check("键鼠控制", *state == ControlConnectionState::ready,
+              control_state_label(*state));
       if (ui.share.media_reason == relay::MediaReason::source_stale)
-        hint(
-            "Video exceeded the sender's freshness limit. Check the encoder, "
-            "then try H.264 or a smaller capture mode.",
-            theme::warn);
+        hint("发送端画面已过期，请检查编码器，尝试 H.264 或降低采集分辨率。",
+             theme::warn);
       else if (ui.share.media_reason ==
                relay::MediaReason::frame_exceeds_rate_budget)
-        hint(
-            "The frame exceeds the transport budget. Try a size profile or "
-            "lower resolution.",
-            theme::warn);
-      section("Share status");
-      ImGui::TextWrapped("%s", ui.share.status.c_str());
+        hint("单帧过大，请选择体积优先或降低分辨率。", theme::warn);
+      if (!ui.share.status.empty()) {
+        section("共享详情");
+        ImGui::TextWrapped("%s", ui.share.status.c_str());
+      }
     }
   } else {
-    if (!ui.share.error.empty()) check("Last share", false, ui.share.error);
     const auto& form = ui.connection;
-    check("Video", view.video.ready,
+    check("视频", view.video.ready,
           view.video.ready ? view.resolution : link_status_text(view.video));
     if (!view.video.ready)
       hint(form.video_source == VideoSource::relay
-               ? "Confirm the sender is sharing on its LAN address. Check the "
-                 "host, both UDP ports and the sender's Media status."
-               : "Select a capture device and mode, then start preview.");
+               ? "请确认发送端通过局域网地址共享，核对主机地址、两个 UDP "
+                 "端口和发送端的媒体状态。"
+               : "请选择采集设备和模式，然后开始预览。");
     if (form.control_target == ControlTarget::none)
-      hint("View only. Keyboard and mouse are disabled.");
+      hint("仅查看，键盘和鼠标控制已关闭。");
     else {
       const auto& c = view.snapshot.control;
       const bool ready =
           view.control.ready && c.target_usb_ready && c.release_confirmed;
-      check("Control", ready,
-            !view.control.ready   ? link_status_text(view.control)
-            : !c.target_usb_ready ? "Check the target USB connection."
-            : !c.release_confirmed
-                ? "Waiting for input release confirmation."
-                : "Target USB connected. Input release confirmed.");
+      check("键鼠控制", ready,
+            !view.control.ready    ? link_status_text(view.control)
+            : !c.target_usb_ready  ? "请检查目标机的 USB 连接。"
+            : !c.release_confirmed ? "正在等待键鼠释放确认。"
+                                   : "目标机 USB 已连接，键鼠已确认释放。");
       if (!view.control.ready)
         hint(form.control_target == ControlTarget::relay
-                 ? "Check the control host and port. A stalled session needs "
-                   "fresh video."
-                 : "Check the serial port, CH9329 baud rate and USB "
-                   "connection.");
+                 ? "请核对控制主机与端口。会话停滞时需要恢复实时画面。"
+                 : "请检查串口、CH9329 波特率和 USB 连接。");
     }
     if (view.relay_video && !view.relay_video->decoder_diagnostic.empty()) {
-      section("Decoder");
+      section("解码器");
       hint(view.relay_video->decoder_diagnostic.c_str());
     }
   }
   ImGui::Spacing();
-  if (ImGui::Button(sharing ? "Sharing status" : "Connections..."))
+  if (ImGui::Button(sharing ? "共享状态" : "连接设置…"))
     open_settings(ui,
                   sharing ? ConnectionPage::share : ConnectionPage::connect);
   ImGui::SameLine();
-  if (ImGui::Button("View diagnostics")) {
+  if (ImGui::Button("查看实时诊断")) {
     ui.overlay.diagnostics_open = true;
     ui.tool = ToolPage::none;
   }
@@ -2163,19 +2166,19 @@ void draw_tool(UiState& ui, const SessionView& view) {
     } catch (const std::exception& error) {
       bench.error = error.what();
     }
-    if (bench.stop.stop_requested()) bench.error = "Test cancelled.";
-    if (ui.tool != ToolPage::benchmark)
-      set_media_notice(ui.media,
-                       bench.result
-                           ? "Benchmark complete. See 工具 > Benchmark."
-                           : bench.error,
-                       !bench.result);
+    if (bench.stop.stop_requested()) bench.error.clear();
+    if (ui.tool != ToolPage::benchmark && !bench.stop.stop_requested())
+      set_media_notice(
+          ui.media,
+          bench.result ? "测试已完成。请前往「工具 → 编解码性能测试」查看结果。"
+                       : bench.error,
+          !bench.result, NoticeSource::benchmark);
   }
   if (ui.tool == ToolPage::none || view.remote_input) return;
-  const char* title = ui.tool == ToolPage::doctor      ? "Doctor"
-                      : ui.tool == ToolPage::benchmark ? "Benchmark"
-                      : ui.tool == ToolPage::guide     ? "Quick guide"
-                                                       : "About KVMux";
+  const char* title = ui.tool == ToolPage::doctor      ? "连接检查"
+                      : ui.tool == ToolPage::benchmark ? "编解码性能测试"
+                      : ui.tool == ToolPage::guide     ? "快速上手"
+                                                       : "关于 KVMux";
   const auto* viewport = ImGui::GetMainViewport();
   const float em = ImGui::GetFontSize();
   const float width =
@@ -2202,30 +2205,29 @@ void draw_tool(UiState& ui, const SessionView& view) {
     record_local_region(ui);
     switch (ui.tool) {
       case ToolPage::benchmark:
-        benchmark_panel(bench);
+        benchmark_panel(ui);
         break;
       case ToolPage::doctor:
         doctor_panel(ui, view);
         break;
       case ToolPage::guide: {
-        section("Connect");
+        section("连接");
         hint(
-            "Choose local devices or a relay in Connections. For one remote "
-            "computer, use one relay for video and control.");
-        section("Control");
+            "在「连接 → "
+            "连接设置」选择本地设备或中继。连接同一台远端电脑时，视频和控制可共"
+            "用中继地址。");
+        section("控制");
         ImGui::TextWrapped(
-            "Click live video to take control. Press %s to release the "
-            "keyboard and mouse.",
+            "点击实时画面接管键鼠，按 %s 释放。预览时按 F11 切换全屏。",
             host_key_name(ui.config->host_scancode));
         hint(
-            "Click the floating logo to release control and open quick "
-            "actions. Drag to reposition it. In relative mode, press the Host "
-            "key first.");
-        section("Capture");
+            "点击悬浮图标可释放控制并打开快捷菜单，拖动图标可调整位置。相对鼠标"
+            "模式下，请先按释放键。");
+        section("截图与录屏");
         hint(
-            "Select a region in Media, drag across the video and press Enter "
-            "to confirm or Esc to cancel. Screenshots go to Downloads.");
-        if (ImGui::Button("Check connection")) open_tool(ui, ToolPage::doctor);
+            "打开「媒体 → 选择区域」，在画面上拖动，按 Enter 确认或 Esc "
+            "取消。截图和录屏保存到下载文件夹。");
+        if (ImGui::Button("检查连接")) open_tool(ui, ToolPage::doctor);
         break;
       }
       case ToolPage::about: {
@@ -2246,21 +2248,20 @@ void draw_tool(UiState& ui, const SessionView& view) {
             SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
             SDL_VERSIONNUM_MICRO(SDL_GetVersion()), ImGui::GetVersion());
         ImGui::EndGroup();
-        section("KVM over USB and LAN");
+        section("USB 与局域网键鼠控制");
         hint(
-            "View a capture card and control another computer through CH9329. "
-            "Use LAN sharing only on a trusted network.");
+            "通过采集卡查看视频，使用 CH9329 "
+            "控制目标电脑的键盘和鼠标。请仅在可信局域网内启用共享。");
         ImGui::Spacing();
-        ImGui::TextLinkOpenURL("Project on GitHub",
+        ImGui::TextLinkOpenURL("GitHub 项目主页",
                                "https://github.com/nerdneilsfield/KVMux");
         ImGui::SameLine();
         ImGui::TextLinkOpenURL(
-            "Release notes",
-            "https://github.com/nerdneilsfield/KVMux/releases");
+            "版本说明", "https://github.com/nerdneilsfield/KVMux/releases");
         ImGui::Separator();
         hint(
-            "Copyright 2026 DengQi. KVMux source is MIT licensed. Bundled "
-            "dependencies have separate licenses.");
+            "© 2026 DengQi。KVMux 源代码采用 MIT "
+            "许可证，第三方依赖项遵循各自的许可证。");
         break;
       }
       case ToolPage::none:
@@ -2285,7 +2286,7 @@ UiActions draw_diagnostics(UiState& ui, const SessionView& view) {
       {std::min(620.F, max_size.x), std::min(360.F, max_size.y)},
       ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowSizeConstraints({0.F, 0.F}, max_size);
-  ImGui::Begin("Diagnostics", &ui.overlay.diagnostics_open);
+  ImGui::Begin("实时诊断", &ui.overlay.diagnostics_open);
   record_local_region(ui);
   ImGui::Text("Decoded video resolution: %s", view.resolution.c_str());
   if (view.relay_video) {
@@ -2393,7 +2394,7 @@ UiActions draw_diagnostics(UiState& ui, const SessionView& view) {
         static_cast<unsigned long long>(view.snapshot.control.rejected_events),
         static_cast<unsigned long long>(d.timeouts));
   }
-  ImGui::SeparatorText("Video");
+  ImGui::SeparatorText("视频");
   latency_row("Capture -> GPU submit", d.sample_to_gpu_submit);
   latency_row("SwapWindow blocking (excl. limiter)", d.present_blocking);
   ImGui::Text("Pixel path: %s", d.pixel_path.c_str());
@@ -2406,12 +2407,32 @@ void draw_menu_icon(UiState& ui, const SessionView& view) {
   const auto* viewport = ImGui::GetMainViewport();
   auto& icon = ui.overlay.menu_icon;
   icon.clamp(viewport->Size.x, viewport->Size.y);
-  if (view.relative_capture ||
+  icon.visible = false;
+  if (ui.media.region_selecting || view.relative_capture ||
       ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
     return;
-  const ImVec2 shown = menu_icon_shown_pos(ui.overlay, ui.connection,
-                                           viewport->Size.x, viewport->Size.y);
-  const ImVec2 pos{viewport->Pos.x + shown.x, viewport->Pos.y + shown.y};
+  constexpr float size = FloatingMenuIcon::size;
+  const float right = std::max(0.F, viewport->Size.x - size - 16.F);
+  const float bottom = std::max(0.F, viewport->Size.y - size - 48.F);
+  const ImVec2 candidates[] = {
+      icon.pos, {right, 48.F}, {16.F, bottom}, {right, bottom}};
+  for (ImVec2 candidate : candidates) {
+    if (candidate.x + size > viewport->Size.x ||
+        candidate.y + size > viewport->Size.y)
+      continue;
+    if (overlay_fits(
+            ui.overlay,
+            {viewport->Pos.x + candidate.x, viewport->Pos.y + candidate.y},
+            {size, size})) {
+      icon.shown = candidate;
+      icon.visible = true;
+      break;
+    }
+    if (icon.buttons) break;
+  }
+  if (!icon.visible) return;
+  const ImVec2 pos{viewport->Pos.x + icon.shown.x,
+                   viewport->Pos.y + icon.shown.y};
   auto* draw = ImGui::GetForegroundDrawList();
   const ImVec2 end{pos.x + FloatingMenuIcon::size,
                    pos.y + FloatingMenuIcon::size};
@@ -2419,7 +2440,7 @@ void draw_menu_icon(UiState& ui, const SessionView& view) {
   const bool hovered = mouse.x >= pos.x && mouse.x < end.x &&
                        mouse.y >= pos.y && mouse.y < end.y;
   if (hovered && !icon.buttons && !view.remote_input)
-    ImGui::SetTooltip("Quick actions · Drag to move");
+    ImGui::SetTooltip("单击打开快捷菜单，拖动调整位置");
   draw->AddRectFilled(pos, end,
                       ImGui::GetColorU32(icon.buttons ? ImGuiCol_ButtonActive
                                          : hovered    ? ImGuiCol_ButtonHovered

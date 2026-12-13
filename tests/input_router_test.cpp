@@ -531,15 +531,33 @@ int main() {
     const auto events = sink.events.size();
     router.handle({InputKey{0x28, true, true}});
     router.handle({InputKey{0x28, false, false}});
+    for (std::uint16_t usage = 0xe0; usage <= 0xe7; ++usage) {
+      if (usage == 0xe4) continue;  // Default Host key.
+      router.handle({InputKey{usage, true, false}});
+      router.handle({InputKey{usage, false, false}});
+    }
     require(router.text_active() && sink.paste_cancels == cancels &&
                 sink.events.size() == events,
-            "repeat and release during paste are ignored");
+            "modifiers, repeat and release during paste stay local");
     router.handle({InputKey{0x04, true, false}});
     const auto progress = router.text_paste_snapshot();
     require(!progress.active && progress.error == TextPasteError::canceled &&
                 progress.cancel_reason == PasteCancelReason::key_press &&
                 sink.events.size() == events,
             "a press edge cancels paste and submits no key");
+  }
+
+  {
+    FakeSink sink;
+    InputRouter router(sink, 0xe7);
+    router.set_video_fresh(true);
+    require(static_cast<bool>(router.start_text("ab")),
+            "start with GUI Host key");
+    router.handle({InputKey{0xe4, true, false}});
+    require(router.text_active(), "non-Host right Control stays local");
+    router.handle({InputKey{0xe7, true, false}});
+    require(!router.text_active() && sink.paste_cancels > 0,
+            "configured Host modifier still cancels paste");
   }
 
   {
@@ -844,6 +862,9 @@ int main() {
     require(router.state() == InputState::preview, "release returns preview");
     require(static_cast<bool>(router.start_windows_hex_text(han)),
             "second hex paste starts");
+    router.handle({InputKey{0xe2, true, false}});
+    router.handle({InputKey{0xe2, false, false}});
+    require(router.text_active(), "local Alt does not interrupt hex paste");
     router.focus_lost();
     router.minimized();
     require(sink.releases == 1 && router.text_active() &&

@@ -146,11 +146,14 @@ void InputRouter::activate() noexcept {
 }
 
 void InputRouter::handle(const InputEvent& event) {
-  // A press edge cancels synthetic text. Release and repeat are ignored:
-  // preview does not forward keys, and submitting a release faults the sink.
+  // Local modifiers may precede an application switch. The Host key always
+  // cancels, even when configured as a modifier.
   if (text_active_) {
     if (const auto* key = std::get_if<InputKey>(&event.payload)) {
       if (key->repeat || !key->pressed) return;
+      if (key->usb_usage != host_usage_ && key->usb_usage >= 0xe0 &&
+          key->usb_usage <= 0xe7)
+        return;
       begin_release(key->usb_usage == kEscapeUsage
                         ? PasteCancelReason::user
                         : PasteCancelReason::key_press);

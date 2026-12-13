@@ -71,10 +71,10 @@ see the [verification record](docs/acceptance.md) before choosing hardware.
 1. Connect the capture card and CH9329 serial adapter to the GUI computer.
    On macOS, allow camera access for local capture. On Linux, your user needs
    permission to open the video device and serial port.
-2. Open **Connections**. Leave **Video source** on **Local device**. Choose
-   **Capture device** and **Capture mode**, then select **Start preview**.
-3. Leave **Control target** on **Local serial**. Choose **Serial port** and
-   **Baud rate**, then select **Connect serial**. The default is **9600**; use the
+2. Open **连接设置**. Leave **视频源** on **本地设备**. Choose
+   **采集设备** and **采集模式**, then select **开始预览**. If a newly connected capture device is missing, select **刷新设备列表**.
+3. Leave **控制目标** on **本地串口**. Choose **串口** and
+   **波特率**, then select **连接串口**. The default is **9600**; use the
    actual rate configured on your CH9329.
 4. Wait for fresh video and ready control. The connection popup closes when
    both are ready. Click the video to capture keyboard and mouse input; this
@@ -82,24 +82,24 @@ see the [verification record](docs/acceptance.md) before choosing hardware.
 
 ## Type ASCII text
 
-Use the local text or paste field to enter text, then choose **Type**. This is
+Use the local text or paste field to enter text, then choose **输入 ASCII 文本**. This is
 an explicit simulated typing action; it does not forward SDL text input.
 KVMux accepts only US-keyboard-layout printable ASCII plus Tab and Enter.
 It rejects any other character before typing starts and offers a one-click
-**Remove unsupported** action that retains the supported US ASCII, Tab, and
-Enter characters. Choose **Type** again after removing them. Keep the target
+**移除不支持的字符** action that retains the supported US ASCII, Tab, and
+Enter characters. Choose **输入 ASCII 文本** again after removing them. Keep the target
 focused and using a US keyboard layout, because the target interprets the
 simulated key presses.
 
-Typing is paced and bounded. Cancel, a key press (including the Host key),
+Typing is paced and bounded. Cancel, a non-modifier key press or the Host key,
 stale video, a lost link, and shutdown stop the rest and release keys held for
-the paste. Focus loss and minimize do not. Clipboard content stays local and
-is neither persisted nor logged. **Type ASCII** rejects every non-ASCII
+the paste. Pasting continues when you switch apps with Cmd+Tab or Alt+Tab, press a modifier other than the Host key, or minimize the window. Clipboard content stays local and
+is neither persisted nor logged. **输入 ASCII 文本** rejects every non-ASCII
 character. Wubi input is not implemented.
 
 ## Type Chinese text on a Windows target
 
-Choose **输入 → Chinese paste (Windows hex)**. **Type ASCII** does not use
+Choose **输入 → 粘贴中文（Windows 十六进制）**. **输入 ASCII 文本** does not use
 this path.
 
 On the Windows computer that receives the keys, for the signed-in user, then
@@ -114,7 +114,7 @@ input method must pass these keys. KVMux does not edit the registry or press
 NumLock. Focus Notepad++ or a plain Win32 edit. The Windows 11 Notepad with
 the Markdown toolbar opens its insert-link window on this sequence.
 
-Control must be **Local serial** and Ready. Relay control refuses this paste.
+Control must be **本地串口** and **已就绪** (ready). Relay control refuses this paste.
 NumLock off, or not yet read, sends no keys. The character limit is 65536.
 
 Tab, Enter, and printable US ASCII use the ASCII keys. Other characters in the
@@ -123,7 +123,7 @@ surrogate, a character above that plane, or a control other than Tab and Enter
 rejects the whole paste. The dialog shows the counts and does not show the
 text.
 
-Focus loss and minimize do not cancel a running paste. Cancel, a key press,
+Focus loss and minimize do not cancel a running paste. Cancel, a non-modifier key press or the Host key,
 stale video, a lost link, an ACK timeout, a device fault, shutdown, and sleep
 still cancel it and release Left Alt. A lost link is not reported as a
 confirmed release. Logs record counts, phase, and the cancel reason only.
@@ -135,24 +135,23 @@ A screenshot saves the native decoded video only—never menus, the mouse
 pointer, or the status overlay—to your system **Downloads** folder as
 `kvmux_YYYYMMDD_HHMMSS.jpeg`. If that name already exists, KVMux adds a suffix.
 
-**Screenshot: Full screen** saves the whole frame. **Screenshot: Region** saves
-the saved region. **Recording: Full screen** records the whole frame as an
+**全屏截图** saves the whole frame. **区域截图** saves
+the saved region. **全屏录制** records the whole frame as an
 H.264 MP4 in **Downloads**, with the same time-based name, and does not need a
-region. **Recording: Region** records the saved region. Confirming a region
+region. **区域录制** records the saved region. Confirming a region
 snaps each edge to an even pixel. A result under 2×2 pixels is not saved.
-A grey menu item says what is missing.
+A disabled menu item explains what is missing. After a screenshot or recording is saved, its filename appears for four seconds.
 
-Choose **Select region**, then drag. Click **确认** or press Enter to save.
+Choose **选择区域**, then drag. Click **确认** or press Enter to save.
 Escape or **取消** leaves without saving. Pointer events during selection stay
-on this computer. The Host key stays local. The outline stays until **Clear
-region**.
+on this computer. The Host key stays local. The outline stays until **清除选区**.
 
-**Start scrolling screenshot** needs a saved region and only scrolls downward. When a
+**开始滚动截图** needs a saved region and only scrolls downward. When a
 control connection is ready, KVMux activates control and uses each downward
 wheel step with the next fresh frame. When no control connection is available,
 KVMux automatically enters passive scrolling mode: draw the region inside the
 scrollable content area (avoiding full-width sticky headers/footers), scroll
-on the target machine using its own input, and use **Finish** / **Cancel** in
+on the target machine using its own input, and use **完成** / **取消** in
 the status bar (or menu) when done; window focus loss does not cancel passive
 scrolling. **Finish scrolling screenshot** saves one JPEG. Escape cancels.
 
@@ -168,7 +167,7 @@ The writer keeps the latest frame and can drop frames under load.
 Anyone who can reach the relay ports can attempt to control the target. Do not
 expose these ports to the Internet.
 
-The GUI chooses **Video source** and **Control target** separately. A relay
+The GUI chooses **视频源** and **控制目标** separately. A relay
 with both devices accepts one client at a time for video, control, or both.
 If the client requests a capability the relay lacks, the GUI shows
 `角色不匹配`.
@@ -187,11 +186,9 @@ If the client requests a capability the relay lacks, the GUI shows
 2. Allow inbound UDP **17000** (control) and **17001** (video) on that relay,
    restricted to your intended LAN. A control-only relay listens on the control
    port only. A video-only relay still listens on both ports.
-3. In the GUI, open **Connections**. For this combined relay, set **Video
-   source** and **Control target** to **Relay**. Select **Use one relay for video
-   and control** and enter its LAN address in **Relay host**. The default
-   **Control port** is `17000` and **Video port** is `17001`.
-4. Select **Connect relay**. Wait for fresh video and ready control, then click
+3. In the GUI, open **连接设置**. For this combined relay, set **视频源** and **控制目标** to **中继**. Select **视频与键鼠控制共用中继** and enter its LAN address in **中继地址**. The default
+   **控制端口** is `17000` and **视频端口** is `17001`.
+4. Select **连接中继**. Wait for fresh video and ready control, then click
    the video to capture input. Only one controller is supported.
 
 The capture card and the CH9329 can be on different computers. These three
@@ -204,10 +201,10 @@ session. `--no-capture` and `--no-serial` cannot be combined.
    build/linux-debug-headless/kvmux-relay --serve --no-capture --serial "/dev/ttyUSB0" --baud 9600
    ```
 
-   GUI: **Video source** **Local device**, **Control target** **Relay**.
+   GUI: **视频源** **本地设备**, **控制目标** **中继**.
 2. Video from one relay and keyboard/mouse through another. On the capture
    computer, `--serve --no-serial`; on the serial computer, the `--no-capture`
-   command above. GUI: both selectors **Relay**, with a different host or a
+   command above. GUI: both selectors **中继**, with a different host or a
    different control port.
 
    ```sh
@@ -215,8 +212,8 @@ session. `--no-capture` and `--no-serial` cannot be combined.
    ```
 
 3. Video from a relay, CH9329 on the GUI computer. Use the `--no-serial`
-   command above on the capture computer. GUI: **Video source** **Relay**,
-   **Control target** **Local serial**.
+   command above on the capture computer. GUI: **视频源** **中继**,
+   **控制目标** **本地串口**.
 
 A control-only relay trusts the GUI's picture-freshness claim. It does not see
 the picture. A video-only relay still listens on the control port for the
@@ -225,30 +222,31 @@ handshake. See
 for ports, role matching, and the same unverified status.
 
 MJPEG pass-through is the default network video format. Raw capture supports four explicit profiles: `--encoding h264-quality|h264-size|h265-quality|h265-size`. See [LAN relay setup](docs/lan-relay.md#choose-h264h265-encoding)
-for encoder requirements and the GUI's **Decode** setting.
+for encoder requirements and the GUI's **视频解码** setting.
 
 ## Release input and open the menu
 
 Press the **Host key** to return to Preview. It is never sent to the target.
 The defaults are **Right Command** on macOS and **Right Control** on Windows/Linux.
-In **输入 → Keyboard and mouse**, you can instead choose **Host: Right Control** on macOS or
-**Host: Right GUI** on Windows/Linux.
+In **输入 → 键盘与鼠标**, you can instead choose **右 Control** on macOS or
+**右 GUI** on Windows/Linux.
 
 The top menu hides while input is captured or recovering. Click the translucent
 KVMux logo floating button to release input and open its menu. Drag the button
-to move it without sending that drag to the target. In **Relative** mouse mode,
-press Host to unlock the pointer first. In fullscreen, move to the top edge
-after release to show the top menu. **Status overlay** toggles the bottom metrics;
+to move it without sending that drag to the target. In **相对移动** mouse mode,
+press Host to unlock the pointer first. A stale second screen releases relative
+control on that screen without interrupting a paste or control on the main screen.
+Press **F11** in preview to toggle fullscreen. Move to the top edge
+after release to show the top menu. **显示状态栏** toggles the bottom metrics;
 the floating position and overlay visibility are not saved.
 
-Open **工具 → Doctor** to check video, control and sharing status, or
-**Diagnostics** for detailed counters. **Benchmark** runs a local 4K codec
-test on synthetic frames. Closing the panel keeps it running. Use **Cancel
-test** to stop it. The results exclude capture, network and display time.
-**帮助** contains the quick guide and **About KVMux**.
+Open **工具 → 连接检查** to check video, control and sharing status, or
+**实时诊断** for detailed counters. **编解码性能测试** runs a local 4K codec
+test on synthetic frames. Closing the panel keeps it running. Use **取消测试** to stop it. The results exclude capture, network and display time.
+**帮助** contains the quick guide and **关于 KVMux**.
 
-System-reserved shortcuts may stay on your own computer. Use **Send Ctrl+Alt+Del**
-or **Send Alt+Tab** in **输入** when needed. If input stays held after a
+System-reserved shortcuts may stay on your own computer. Use **发送 Ctrl+Alt+Del**
+or **发送 Alt+Tab** in **输入** when needed. If input stays held after a
 serial-link failure, software cannot confirm its release; reconnect the target's
 USB HID cable if needed. For video, input or serial problems, see
 [LAN troubleshooting](docs/lan-relay.md#troubleshooting-video-appears-but-input-does-not-work).

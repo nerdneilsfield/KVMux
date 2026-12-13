@@ -113,7 +113,7 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
   int event_width{}, event_height{};
   SDL_GetWindowSize(host.window, &event_width, &event_height);
   const bool icon_enabled =
-      !overlay.popup_open && !host.remote_buttons &&
+      !overlay.popup_open && !host.remote_buttons && !host.local_buttons &&
       !(remote_input && config.mouse_mode == MouseMode::relative);
   const bool preview = event_state == InputState::preview;
   if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
@@ -128,10 +128,16 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
       host.session->focus_returned();
     if (!gained) host.focus_release_pending = true;
   }
-  const bool paste_cancel_event =
-      session->text_paste_active() ||
+  const bool host_key =
       (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
-          event.key.scancode == config.host_scancode;
+      event.key.scancode == config.host_scancode;
+  const bool pasting = session->text_paste_active();
+  // Some window managers deliver Tab before sending focus loss.
+  if (pasting && !host_key && event.type == SDL_EVENT_KEY_DOWN &&
+      event.key.scancode == SDL_SCANCODE_TAB &&
+      (event.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)) != 0)
+    return;
+  const bool paste_cancel_event = pasting || host_key;
   if (const auto wid = event_window_id(event);
       wid != 0 && wid != host.main_window_id) {
     if (wid != host.second_window_id) return;
@@ -140,11 +146,17 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
     } else if (event.type == SDL_EVENT_WINDOW_MINIMIZED ||
                event.type == SDL_EVENT_WINDOW_HIDDEN) {
       minimize_window(host);
+    } else if (host_key || (pasting && (event.type == SDL_EVENT_KEY_DOWN ||
+                                        event.type == SDL_EVENT_KEY_UP))) {
+      auto converted = to_input(event);
+      converted.received_at = received_at;
+      session->handle_input(converted);
     } else if (is_injectable_input(event) &&
                config.mouse_mode == MouseMode::relative &&
                (remote_input || paste_cancel_event ||
                 !(overlay.popup_open || overlay.open_floating_menu))) {
-      if (!host.second_valid && event.type != SDL_EVENT_KEY_DOWN &&
+      // A stale preview cannot start new input. Always drain release edges.
+      if (!host.second_valid && event.type != SDL_EVENT_MOUSE_BUTTON_UP &&
           event.type != SDL_EVENT_KEY_UP)
         return;
       if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && remote_input)
@@ -176,6 +188,20 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
     }
     return;
   }
+  if (preview && !paste_cancel_event && !overlay.popup_open &&
+      event.type == SDL_EVENT_KEY_DOWN &&
+      event.key.scancode == SDL_SCANCODE_F11 && !event.key.repeat) {
+    if (SDL_SetWindowFullscreen(host.window, !overlay.fullscreen))
+      overlay.fullscreen = !overlay.fullscreen;
+    return;
+  }
+  const auto over_local = [&](float x, float y) {
+    return overlay.popup_open || overlay.open_floating_menu ||
+           std::any_of(overlay.local_regions.begin(),
+                       overlay.local_regions.end(), [&](const ImVec4& r) {
+                         return x >= r.x && x < r.z && y >= r.y && y < r.w;
+                       });
+  };
   const bool scroll_escape = event.type == SDL_EVENT_KEY_DOWN &&
                              event.key.scancode == SDL_SCANCODE_ESCAPE;
   const bool scroll_window_lost =
@@ -192,6 +218,20 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
       reason = "hidden";
     ui.recording->cancel_scroll(reason);
     clear_scroll_ui(media);
+  }
+  if (media.region_selecting && preview && !media.region_dragging &&
+      (event.type == SDL_EVENT_MOUSE_MOTION ||
+       event.type == SDL_EVENT_MOUSE_WHEEL ||
+       (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+        over_local(event.button.x, event.button.y)) ||
+       (event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
+        (host.local_buttons & SDL_BUTTON_MASK(event.button.button))))) {
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+      host.local_buttons |= SDL_BUTTON_MASK(event.button.button);
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+      host.local_buttons &= ~SDL_BUTTON_MASK(event.button.button);
+    ImGui_ImplSDL3_ProcessEvent(&event);
+    return;
   }
   if (media.region_selecting) {
     const bool escape = event.type == SDL_EVENT_KEY_DOWN &&
@@ -262,14 +302,17 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
   auto& icon = overlay.menu_icon;
   icon.clamp(static_cast<float>(event_width), static_cast<float>(event_height));
   const ImVec2 stored_icon = icon.pos;
-  icon.pos = menu_icon_shown_pos(overlay, ui.connection,
-                                 static_cast<float>(event_width),
-                                 static_cast<float>(event_height));
-  const bool icon_hit =
-      icon.consume(event, icon_enabled, static_cast<float>(event_width),
-                   static_cast<float>(event_height));
-  icon.pos = stored_icon;
+  icon.pos = icon.shown;
+  const bool icon_hit = icon.consume(event, icon_enabled && icon.visible,
+                                     static_cast<float>(event_width),
+                                     static_cast<float>(event_height));
+  if (icon.dragging)
+    icon.shown = icon.pos;
+  else
+    icon.pos = stored_icon;
   if (icon_hit) {
+    if (preview && event.type == SDL_EVENT_MOUSE_MOTION)
+      ImGui_ImplSDL3_ProcessEvent(&event);
     if (overlay.menu_icon.clicked) {
       if (session->text_paste_active())
         log_unknown_paste_cancel("floating_menu");
@@ -283,6 +326,7 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
       event.type == SDL_EVENT_WINDOW_MINIMIZED ||
       event.type == SDL_EVENT_WINDOW_HIDDEN) {
     host.remote_buttons = 0;
+    host.local_buttons = 0;
     overlay.open_floating_menu = false;
   }
   bool local_click = false;
@@ -290,15 +334,7 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
       event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
     const Uint32 bit = SDL_BUTTON_MASK(event.button.button);
     if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-      local_click =
-          (event_state == InputState::preview &&
-           (overlay.popup_open || overlay.open_floating_menu ||
-            std::any_of(overlay.local_regions.begin(),
-                        overlay.local_regions.end(), [&](const ImVec4& r) {
-                          return event.button.x >= r.x &&
-                                 event.button.x < r.z &&
-                                 event.button.y >= r.y && event.button.y < r.w;
-                        })));
+      local_click = preview && over_local(event.button.x, event.button.y);
       if (local_click) host.local_buttons |= bit;
     } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
                (host.local_buttons & bit)) {

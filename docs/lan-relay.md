@@ -146,7 +146,7 @@ Fallback does not promise a seamless codec switch during a running stream.
 Runtime errors still use the relay's recovery or reconnection path.
 
 Share displays the active encoder after a video client connects. Remote
-shows the decoder and any fallback reason in **Diagnostics**.
+shows the decoder and any fallback reason in **实时诊断**.
 
 | Platform | Auto encoding | Auto decoding |
 | --- | --- | --- |
@@ -182,7 +182,7 @@ printed selected dimensions, rate and pixel format; 1080p60 raw is available onl
 if the capture device actually advertises it. Both applications must be updated:
 UDP v3 does not support the old TCP v1/v2 protocols.
 
-On the Mac, use **Connections → Decode → Auto** or explicitly choose
+On the Mac, use **连接设置 → 视频解码 → 自动** or explicitly choose
 **VideoToolbox**. Software is available explicitly; Auto reports a CPU fallback
 reason if hardware startup fails. See Diagnostics for actual negotiated codec,
 decoder output and hardware verification status. No zero-copy claim is implied.
@@ -226,37 +226,36 @@ the server's current cap or bitrate.
 ## Connect the GUI
 
 Build the desktop application with the existing `macos-debug` preset. Open
-**Connections**. **Video source** is **Local device** or **Relay**. **Control
-target** is **Local serial**, **Relay**, or **None**. **None** is video and
-recording only: no serial keyboard, mouse, or keep-alive. Use **Apply sources** for local changes or **Connect relay**
+**连接设置**. **视频源** is **本地设备** or **中继**. **控制目标** is **本地串口**, **中继**, or **仅查看**. **仅查看** is video and
+recording only: no serial keyboard, mouse, or keep-alive. Use **应用设置** for local changes or **连接中继**
 to switch directly to a remote session. Both actions release the previous session.
 
-To share local devices, select them under **Connect**, then open **Share**.
+To share local devices, select them under **连接**, then open **共享**.
 Choose an encoding offered for the selected capture mode. The default bind
 address `127.0.0.1` accepts local connections only. For a trusted LAN, enter
-the sharing computer's LAN IPv4 address before selecting **Start sharing**.
-Check the listening address under **Sharing**. Open **Input** to change the
+the sharing computer's LAN IPv4 address before selecting **开始共享**.
+Check the listening address under **共享中**. Open **输入** to change the
 mouse mode or the Host key used to release input.
 
 To use both the capture card and the CH9329 on one relay (`kvmux-relay
 --serve` with neither `--no-capture` nor `--no-serial`):
 
-1. Set **Video source** and **Control target** to **Relay**.
-2. Check **Use one relay for video and control** and enter the computer's
-   LAN IPv4 address in **Relay host**.
-3. Set **Control port** and **Video port** to the relay's ports. The defaults
+1. Set **视频源** and **控制目标** to **中继**.
+2. Check **视频与键鼠控制共用中继** and enter the computer's
+   LAN IPv4 address in **中继地址**.
+3. Set **控制端口** and **视频端口** to the relay's ports. The defaults
    are `17000` and `17001`.
-4. Choose **Auto**, a platform decoder, or **FFmpeg software** under **Decode**. Auto tries hardware first, then falls back to CPU decoding if
+4. Choose **自动**, a platform decoder, or **FFmpeg 软件解码** under **视频解码**. Auto tries hardware first, then falls back to CPU decoding if
    hardware initialization fails. Diagnostics shows the actual backend and
    fallback reason. An explicit backend reports an error if unavailable; it
    does not fall back. This setting does not affect MJPEG.
-5. Select **Connect relay**.
+5. Select **连接中继**.
 6. Wait for a new video frame and ready/cleared serial status before clicking
    the video area to capture input. The Host key releases input locally.
 
 The relay selects the transmitted codec. The GUI's Decode setting only chooses
 its H.264 or H.265 decoder; it does not change server encoding or bitrate. The choice is
-saved locally and takes effect on the next connection. Open **Diagnostics** to
+saved locally and takes effect on the next connection. Open **实时诊断** to
 see the negotiated codec, actual decoder backend, hardware-active state,
 recovery count and decoder error. A selected backend is not proof that hardware
 decoding is active; the diagnostic uses the decoder's runtime state.
@@ -308,8 +307,8 @@ On Windows, use `build/windows-debug-headless/kvmux-relay.exe` with the same
 flags. Allow inbound UDP only on the ports that process prints at startup. A
 control-only relay prints the control port and does not print a video port.
 
-If both GUI selectors are **Relay** and **Video host** equals **Control host**
-and **Video control port** equals **Control port**, the GUI sends one combined
+If both GUI selectors are **中继** and **视频中继地址** equals **控制中继地址**
+and **视频控制端口** equals **控制端口**, the GUI sends one combined
 Hello. That matches a combined relay only. Do not aim both selectors at one
 `--no-serial` or `--no-capture` relay with that same host and control port.
 Use the selector that matches the relay, or point the two selectors at two
@@ -329,10 +328,9 @@ build/linux-debug-headless/kvmux-relay --serve --no-capture --serial "/dev/ttyUS
 Omit `--serial` only when exactly one supported adapter is present. Allow
 inbound UDP on the control port, default **17000**.
 
-In the GUI, set **Video source** to **Local device** and **Control target** to
-**Relay**. Choose **Capture device** and **Capture mode**, then **Start
-preview**, on the GUI computer. Enter the serial computer in **Control host**
-and its control port in **Control port**. Select **Connect relay**. The status
+In the GUI, set **视频源** to **本地设备** and **控制目标** to
+**中继**. Choose **采集设备** and **采集模式**, then **开始预览**, on the GUI computer. Enter the serial computer in **控制中继地址**
+and its control port in **控制端口**. Select **连接中继**. The status
 bar shows `LAN control`. `V:` stays `--` because there is no video relay.
 `C:` is that relay's control rate after the first sample.
 
@@ -352,11 +350,8 @@ On the serial computer, start the control-only command from the previous
 section. Allow inbound UDP on its control port only. The two control ports may
 both be 17000.
 
-In the GUI, set both selectors to **Relay** and clear **Use one relay for video
-and control**. Fill **Video host**, **Video
-control port**, and **Video port** from the capture relay. Fill **Control
-host** and **Control port** from the serial relay. Different hosts keep the
-two clients separate. Select **Connect relay**. Choose **Decode** on the video
+In the GUI, set both selectors to **中继** and clear **视频与键鼠控制共用中继**. Fill **视频中继地址**, **视频控制端口**, and **视频端口** from the capture relay. Fill **控制中继地址** and **控制端口** from the serial relay. Different hosts keep the
+two clients separate. Select **连接中继**. Choose **视频解码** on the video
 side when the capture relay uses H.264 or H.265. The status bar shows `LAN`
 because both selectors are Relay, even though the computers differ. `V:` and
 `C:` are sampled on their own clients.
@@ -366,14 +361,12 @@ because both selectors are Relay, even though the computers differ. `V:` and
 Start the video-only relay from the previous section and allow its control and
 video ports.
 
-In the GUI, set **Video source** to **Relay** and **Control target** to
-**Local serial**. Enter the capture relay in **Video host**, **Video control
-port**, and **Video port**, then select **Connect relay**. Choose **Serial
-port** and **Baud rate** on the GUI computer and select **Connect**. The
+In the GUI, set **视频源** to **中继** and **控制目标** to
+**本地串口**. Enter the capture relay in **视频中继地址**, **视频控制端口**, and **视频端口**, then select **连接中继**. Choose **串口** and **波特率** on the GUI computer and select **连接串口**. The
 status bar shows `LAN video`. `C:` stays `--` because control is local serial.
 Serial timing in Diagnostics is the local adapter, not the relay.
 
-**Disconnect relay** stops the relay sides that are connected. It does not
+**断开中继** stops the relay sides that are connected. It does not
 disconnect a local capture card or a local serial port.
 
 ### What the control relay trusts
@@ -634,9 +627,9 @@ cmake --build --preset macos-debug
 open build/macos-debug/kvmux.app
 ```
 
-Reconnect from **Connections**. For a combined session, set both selectors to
-**Relay**, check **Use one relay for video and control** and enter the
-Jetson's LAN IPv4 address in **Relay host**. Rebuilding does
+Reconnect from **连接设置**. For a combined session, set both selectors to
+**中继**, check **视频与键鼠控制共用中继** and enter the
+Jetson's LAN IPv4 address in **中继地址**. Rebuilding does
 not replace a process already running from an older executable. If a failure
 remains, report the exact GUI error, relay output, selected capture mode and
 serial settings; a screenshot of the retained video alone is insufficient.
@@ -700,7 +693,7 @@ that this real-device scenario is resolved. It remains under investigation.
 ### Status bar and diagnostics
 
 The connection settings can be collapsed without hiding the video or status bar.
-Open **工具 → Diagnostics** for the decoded resolution, capture mode, pixel path and
+Open **工具 → 实时诊断** for the decoded resolution, capture mode, pixel path and
 latency details. The GUI cannot discover the Windows desktop resolution from
 an MJPEG stream; the displayed resolution belongs to the decoded video.
 
@@ -731,7 +724,7 @@ Do not interpret that difference alone as a target-side positioning error.
 ### Target desktop aspect ratio
 
 If the capture contains a centered desktop with embedded black bars, release
-control with the Host key, then choose **显示 → Target aspect** to match
+control with the Host key, then choose **显示 → 目标宽高比** to match
 the target desktop: **16:9**, **16:10** or **4:3**. **Full frame** is the default
 and maps the entire captured image, as before. The setting is saved locally and
 can only change in Preview; it applies to local and relay video.
