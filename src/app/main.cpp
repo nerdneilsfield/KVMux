@@ -310,7 +310,10 @@ const ImWchar* ui_chinese_ranges() {
       "连接",
       "显示",
       "输入",
-      "动作",
+      "媒体",
+      "工具",
+      "帮助",
+      "连接检查性能测试实时诊断快速上手关于",
       "选择视频源 → 开始预览 → 连接控制 → 点击画面开始控制",
       "点击画面开始控制，Host 键：",
       "Local · Preview",
@@ -780,6 +783,7 @@ int main(int argc, char** argv) {
           form.ports[static_cast<std::size_t>(form.selected_port)].name;
     share.error.clear();
     share.status.clear();
+    share.media_reason = relay::MediaReason::none;
     retire_session();
     diagnostics = std::make_shared<Diagnostics>();
     session = std::make_unique<KvmSession>(diagnostics);
@@ -877,7 +881,9 @@ int main(int argc, char** argv) {
     if (share.phase == SharePhase::running && share_host &&
         now - share_status_at >= std::chrono::milliseconds(500)) {
       const auto server_state = share_host->server->snapshot();
+      share.media_reason = server_state.last_reason;
       if (server_state.failed) {
+        ui.tool = ToolPage::none;
         ui.connection.open_connections = true;
         ui.connection.page = ConnectionPage::share;
         share.error = server_state.failure;
@@ -902,6 +908,7 @@ int main(int argc, char** argv) {
             share_resume.port, config.serial_baud_rate, config.serial_address);
       share_resume = {};
       share.status.clear();
+      share.media_reason = relay::MediaReason::none;
       share.phase = SharePhase::idle;
       spdlog::info("Share: stopped");
     }
@@ -982,7 +989,10 @@ int main(int argc, char** argv) {
           session->set_relative_gain(item.gain);
           break;
         case UiActionKind::send_special:
-          (void)session->send_special(item.special);
+          if (!session->send_special(item.special))
+            set_media_notice(
+                ui.media,
+                "Shortcut not sent. Check video and control in Doctor.", true);
           break;
         case UiActionKind::set_host_key:
           session->set_host_key(item.usage);
@@ -1480,6 +1490,7 @@ int main(int argc, char** argv) {
       }
     }
   }
+  ui.benchmark.stop.request_stop();
   close_second();
   recording.shutdown();
   share_host.reset();

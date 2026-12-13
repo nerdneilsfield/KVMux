@@ -81,6 +81,7 @@ inline void apply() {
   const auto copper = rgba(accent);
   const auto mark = rgba(highlight);
   c[ImGuiCol_Text] = white;
+  c[ImGuiCol_TextLink] = mark;
   c[ImGuiCol_TextDisabled] = silver;
   c[ImGuiCol_WindowBg] = panel;
   c[ImGuiCol_ChildBg] = panel;

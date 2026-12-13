@@ -54,7 +54,7 @@ macOS Developer ID 签名和公证尚未完成。Windows/Linux 硬件覆盖、�
    **Capture device**（采集设备）和 **Capture mode**（采集模式），然后选择
    **Start preview**。
 3. **Control target** 保持 **Local serial**。设置 **Serial port**（串口）和
-   **Baud rate**（波特率），然后选择 **Connect**。默认波特率为 **9600**；
+   **Baud rate**（波特率），然后选择 **Connect serial**。默认波特率为 **9600**；
    如果 CH9329 已改过配置，请使用它的实际波特率。
 4. 等待实时画面和控制连接就绪。两者就绪后，连接弹窗会自动关闭。
    单击视频区域即可接管键盘和鼠标；这次激活单击不会发送给被控电脑。
@@ -90,7 +90,7 @@ Tab、Enter 和可打印的美式 ASCII 走 ASCII 按键。BMP 内的其他字�
 
 ## 截图与录制
 
-在顶部 **动作** 菜单，或 KVMux 标志悬浮按钮打开的菜单里操作。截图只保存原生解码后的视频，
+在顶部 **媒体** 菜单，或 KVMux 标志悬浮按钮打开的菜单里操作。截图只保存原生解码后的视频，
 不会包含菜单、鼠标指针或状态显示；文件保存到系统的 **Downloads** 文件夹，命名为
 `kvmux_YYYYMMDD_HHMMSS.jpeg`。如有同名文件，KVMux 会添加后缀。
 
@@ -100,7 +100,7 @@ Tab、Enter 和可打印的美式 ASCII 走 ASCII 按键。BMP 内的其他字�
 文件在 **Downloads**，命名规则与截图相同。**Pause**、**Resume**、**Stop** 仍然可用；
 **Stop** 会等文件写完。截图和录制只留在本机。
 
-**Select region** 之后拖动选区。点 **确认** 或按 Enter 保存，Esc 或 **取消** 不保存。选区过程中的鼠标留在本机。Host 键只在本机起作用。轮廓保留到 **Clear region**。**Start scrolling** 需要已保存的区域，并且只向下滚。控制连接就绪时沿用原模式（激活控制，每次向下滚轮取下一帧新画面）；无可用控制连接时自动进入被动滚动模式（框选时尽量避开吸顶/吸底固定栏，仅框在滚动内容区内），由被控机自身操作向下滚动，窗口失焦不会打断拼接，可通过状态栏或菜单中的 **Finish** / **Cancel** 结束或取消。按 Esc 取消，完成后保存为一张 JPEG。
+**Select region** 之后拖动选区。点 **确认** 或按 Enter 保存，Esc 或 **取消** 不保存。选区过程中的鼠标留在本机。Host 键只在本机起作用。轮廓保留到 **Clear region**。**Start scrolling screenshot** 需要已保存的区域，并且只向下滚。控制连接就绪时沿用原模式（激活控制，每次向下滚轮取下一帧新画面）；无可用控制连接时自动进入被动滚动模式（框选时尽量避开吸顶/吸底固定栏，仅框在滚动内容区内），由被控机自身操作向下滚动，窗口失焦不会打断拼接，可通过状态栏或菜单中的 **Finish** / **Cancel** 结束或取消。按 Esc 取消，完成后保存为一张 JPEG。
 
 H.264 MP4 需要 FFmpeg 的 H.264。没有时界面显示错误。写入器只留最新帧，负载高时会丢帧。
 
@@ -163,16 +163,19 @@ GUI 分别选择 **Video source** 和 **Control target**。同时提供视频和
 
 按 **Host 键**可退出接管，返回 Preview。Host 键不会发送给被控电脑。
 macOS 默认使用 **右 Command**，Windows/Linux 默认使用 **右 Control**。
-也可以在 **Connections** 中更改：macOS 可选 **Host: Right Control**，
+也可以在 **输入 → Keyboard and mouse** 中更改：macOS 可选 **Host: Right Control**，
 Windows/Linux 可选 **Host: Right GUI**。
 
 输入接管或恢复期间，顶部菜单会隐藏。单击半透明的 KVMux 标志悬浮按钮可释放输入并打开菜单，
 拖动按钮可调整位置，拖动操作不会发送给被控电脑。在 **Relative** 鼠标模式下，需要先按 Host 键解锁指针。
 全屏时，释放输入后将指针移到顶部边缘，也可显示顶部菜单。
-**Status overlay** 可切换底部状态显示，**Diagnostics** 可查看连接详情。
-悬浮按钮位置和状态显示开关不会保存。
+在 **显示** 菜单中用 **Status overlay** 切换底部状态栏。悬浮按钮位置和状态栏开关不会保存。
 
-系统保留的快捷键可能仍由本机处理。需要时，可使用 **Connections** 中的
+**工具 → 连接检查 Doctor** 根据当前视频、控制和共享状态给出排查建议，**实时诊断 Diagnostics** 显示详细指标。
+**性能测试 Benchmark** 使用合成画面测试本机 4K 编解码，结果不含采集、网络和显示耗时。
+关闭面板后测试继续运行，点 **Cancel test** 可停止。**帮助** 菜单提供快速上手指南和版本信息。
+
+系统保留的快捷键可能仍由本机处理。需要时，可使用 **输入** 菜单中的
 **Send Ctrl+Alt+Del** 或 **Send Alt+Tab**。如果串口断开后被控电脑仍有按键或鼠标按钮处于按下状态，
 软件无法确认释放是否送达；必要时重新连接被控电脑的 USB HID 线。
 视频、输入或串口故障的排查方法见[局域网故障排查](docs/lan-relay.md#troubleshooting-video-appears-but-input-does-not-work)。

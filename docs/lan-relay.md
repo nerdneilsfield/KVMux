@@ -700,7 +700,7 @@ that this real-device scenario is resolved. It remains under investigation.
 ### Status bar and diagnostics
 
 The connection settings can be collapsed without hiding the video or status bar.
-Open **Diagnostics** for the decoded resolution, capture mode, pixel path and
+Open **工具 → Diagnostics** for the decoded resolution, capture mode, pixel path and
 latency details. The GUI cannot discover the Windows desktop resolution from
 an MJPEG stream; the displayed resolution belongs to the decoded video.
 
@@ -731,7 +731,7 @@ Do not interpret that difference alone as a target-side positioning error.
 ### Target desktop aspect ratio
 
 If the capture contains a centered desktop with embedded black bars, release
-control with the Host key, then choose **Connections → Target aspect** to match
+control with the Host key, then choose **显示 → Target aspect** to match
 the target desktop: **16:9**, **16:10** or **4:3**. **Full frame** is the default
 and maps the entire captured image, as before. The setting is saved locally and
 can only change in Preview; it applies to local and relay video.

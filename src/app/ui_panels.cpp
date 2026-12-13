@@ -10,6 +10,7 @@
 #include "input/us_ascii_text.hpp"
 #include "input/windows_hex_text.hpp"
 #include "network/relay_selection.hpp"
+#include "support/build_info.hpp"
 
 namespace kvmux {
 
@@ -453,6 +454,7 @@ void append_media_menu(UiState& ui, const SessionView& view,
   const bool frame = view.valid_visible_cpu_frame;
   const bool region = media.saved_region.has_value();
   const bool idle = status.state == RecordingState::idle;
+  ImGui::TextDisabled("REGION");
   if (media.region_selecting) {
     if (media.region_confirm_requested ||
         media_menu_item(
@@ -463,8 +465,19 @@ void append_media_menu(UiState& ui, const SessionView& view,
     }
     if (ImGui::MenuItem("Cancel region selection"))
       cancel_region_selection(media, "menu");
-    ImGui::Separator();
-  }
+  } else if (!media.scroll_active) {
+    if (media_menu_item(region ? "Change region" : "Select region", frame,
+                        frame_reason(frame))) {
+      begin_region_selection(media);
+      ImGui::CloseCurrentPopup();
+    }
+    if (media_menu_item("Clear region", region,
+                        region ? nullptr : "先选择区域"))
+      clear_saved_region(media);
+  } else
+    ImGui::TextDisabled("Region locked while scrolling");
+  ImGui::Separator();
+  ImGui::TextDisabled("SCREENSHOTS");
   if (media_menu_item("Screenshot: Full screen", frame, frame_reason(frame)))
     queue_screenshot(media, recording.snapshot(*view.frame));
   if (media_menu_item("Screenshot: Region", frame && region,
@@ -472,37 +485,63 @@ void append_media_menu(UiState& ui, const SessionView& view,
     queue_screenshot(media,
                      recording.snapshot(*view.frame, media.saved_region));
   }
-  if (media_menu_item("Recording: Full screen", frame && idle,
-                      recording_reason(frame, false, region, status.state))) {
-    const auto* picture = view.frame->frame.get();
-    const bool started = recording.start(
-        *view.frame, FrameCrop{0, 0, static_cast<unsigned>(picture->width),
-                               static_cast<unsigned>(picture->height)});
-    if (started)
-      set_media_notice(media, "Recording started.", false);
-    else
-      notice_failure(media, recording.status().error,
-                     "A recording is already active.");
-    ImGui::CloseCurrentPopup();
+  ImGui::Separator();
+  ImGui::TextDisabled("RECORDING");
+  if (idle) {
+    if (media_menu_item("Recording: Full screen", frame,
+                        recording_reason(frame, false, region, status.state))) {
+      const auto* picture = view.frame->frame.get();
+      const bool started = recording.start(
+          *view.frame, FrameCrop{0, 0, static_cast<unsigned>(picture->width),
+                                 static_cast<unsigned>(picture->height)});
+      if (started)
+        set_media_notice(media, "Recording started.", false);
+      else
+        notice_failure(media, recording.status().error,
+                       "A recording is already active.");
+      ImGui::CloseCurrentPopup();
+    }
+    if (media_menu_item("Recording: Region", frame && region,
+                        recording_reason(frame, true, region, status.state))) {
+      const bool started = recording.start(*view.frame, media.saved_region);
+      if (started)
+        set_media_notice(media, "Recording started.", false);
+      else
+        notice_failure(media, recording.status().error,
+                       "A recording is already active.");
+      ImGui::CloseCurrentPopup();
+    }
+  } else {
+    if (status.state == RecordingState::recording) {
+      if (ImGui::MenuItem("Pause recording")) (void)recording.pause();
+    } else if (status.state == RecordingState::paused) {
+      if (ImGui::MenuItem("Resume recording")) (void)recording.resume();
+    }
+    const bool stoppable = status.state == RecordingState::recording ||
+                           status.state == RecordingState::paused ||
+                           status.state == RecordingState::failed;
+    const char* stop_reason = nullptr;
+    if (!stoppable) {
+      stop_reason = status.state == RecordingState::idle ? "没有正在进行的录像"
+                                                         : "录像正在切换";
+    }
+    if (media_menu_item(status.state == RecordingState::failed
+                            ? "Reset failed recording"
+                            : "Stop recording",
+                        stoppable, stop_reason))
+      (void)recording.stop();
   }
-  if (media_menu_item("Recording: Region", frame && region && idle,
-                      recording_reason(frame, true, region, status.state))) {
-    const bool started = recording.start(*view.frame, media.saved_region);
-    if (started)
-      set_media_notice(media, "Recording started.", false);
-    else
-      notice_failure(media, recording.status().error,
-                     "A recording is already active.");
-    ImGui::CloseCurrentPopup();
-  }
+  ImGui::Separator();
+  ImGui::TextDisabled("SCROLLING SCREENSHOT");
   const auto now = std::chrono::steady_clock::now();
   const bool decoded_fresh = decoded_video_fresh(view.snapshot, now);
   const char* scroll_reason = region_reason(frame, region);
-  if (scroll_reason == nullptr && media.scroll_active)
-    scroll_reason = "正在滚动截图中";
+  if (media.region_selecting)
+    scroll_reason = "Confirm or cancel the region first.";
   if (scroll_reason == nullptr && !decoded_fresh)
     scroll_reason = "等待有效解码画面";
-  if (media_menu_item("Start scrolling", scroll_reason == nullptr,
+  if (!media.scroll_active &&
+      media_menu_item("Start scrolling screenshot", scroll_reason == nullptr,
                       scroll_reason)) {
     const bool wheel_mode = control_ready_for_wheel_scroll(
         view.snapshot, ui.connection.capture_only);
@@ -535,30 +574,6 @@ void append_media_menu(UiState& ui, const SessionView& view,
                      "Could not start scrolling capture.");
     }
   }
-  if (ImGui::MenuItem("Select region")) {
-    begin_region_selection(media);
-    ImGui::CloseCurrentPopup();
-  }
-  if (media_menu_item("Clear region", region, region ? nullptr : "先选择区域"))
-    clear_saved_region(media);
-  if (status.state == RecordingState::recording) {
-    if (ImGui::MenuItem("Pause recording")) (void)recording.pause();
-  } else if (status.state == RecordingState::paused) {
-    if (ImGui::MenuItem("Resume recording")) (void)recording.resume();
-  }
-  const bool stoppable = status.state == RecordingState::recording ||
-                         status.state == RecordingState::paused ||
-                         status.state == RecordingState::failed;
-  const char* stop_reason = nullptr;
-  if (!stoppable) {
-    stop_reason = status.state == RecordingState::idle ? "没有正在进行的录像"
-                                                       : "录像正在切换";
-  }
-  if (media_menu_item(status.state == RecordingState::failed
-                          ? "Reset failed recording"
-                          : "Stop recording",
-                      stoppable, stop_reason))
-    (void)recording.stop();
   if (media.scroll_active && ImGui::MenuItem("Finish scrolling screenshot")) {
     if (recording.finish_scroll())
       clear_scroll_ui(media);
@@ -1077,7 +1092,6 @@ void connection_sources(UiState& ui, const SessionView& view,
 }
 
 void connection_input(UiState& ui, UiActions& actions) {
-  auto& form = ui.connection;
   auto& config = *ui.config;
   section("Mouse mode");
   if (ImGui::RadioButton("Absolute",
@@ -1105,22 +1119,6 @@ void connection_input(UiState& ui, UiActions& actions) {
     actions.add(std::move(gain));
   }
   ImGui::EndDisabled();
-  section("Send to remote");
-  ImGui::BeginDisabled(form.capture_only);
-  bool send_ctrl_alt_del = ImGui::Button("Send Ctrl+Alt+Del");
-  ImGui::SameLine();
-  bool send_alt_tab = ImGui::Button("Send Alt+Tab");
-  ImGui::EndDisabled();
-  if (send_ctrl_alt_del) {
-    auto special = action(UiActionKind::send_special);
-    special.special = SpecialKeys::control_alt_delete;
-    actions.add(std::move(special));
-  }
-  if (send_alt_tab) {
-    auto special = action(UiActionKind::send_special);
-    special.special = SpecialKeys::alt_tab;
-    actions.add(std::move(special));
-  }
   section("Release keyboard and mouse");
   ImGui::SetNextItemWidth(-1.F);
   const auto previous_host = config.host_scancode;
@@ -1265,22 +1263,56 @@ void queue_special(UiActions& actions, SpecialKeys keys) {
   actions.add(std::move(special));
 }
 
+void open_settings(UiState& ui, ConnectionPage page) {
+  ui.tool = ToolPage::none;
+  ui.overlay.diagnostics_open = false;
+  ui.connection.page = page;
+  ui.connection.open_connections = true;
+  ui.connection.close_connections_when_ready = false;
+}
+
+void open_tool(UiState& ui, ToolPage page) {
+  ui.tool = page;
+  ui.overlay.diagnostics_open = false;
+  ui.connection.open_connections = false;
+  ui.connection.close_connections_when_ready = false;
+}
+
+const char* input_reason(const UiState& ui, const SessionView& view) {
+  if (ui.share.phase != SharePhase::idle)
+    return "Stop sharing to control this machine locally.";
+  if (ui.connection.capture_only)
+    return "Choose a control target in Connections.";
+  if (view.snapshot.text_paste_active)
+    return "Wait for typing to finish or cancel it.";
+  if (!view.snapshot.video_fresh) return "Waiting for fresh video.";
+  if (!control_ready_for_wheel_scroll(view.snapshot, false))
+    return "Wait for control and USB to be ready.";
+  return nullptr;
+}
+
 void append_command_menus(UiState& ui, const SessionView& view,
-                          UiActions& actions) {
+                          UiActions& actions, bool quick = false) {
   auto& config = *ui.config;
-  if (ImGui::BeginMenu("连接")) {
-    auto open = [&](ConnectionPage page) {
-      ui.connection.page = page;
-      ui.connection.open_connections = true;
-      ui.connection.close_connections_when_ready = false;
-    };
-    const bool sharing = ui.share.phase != SharePhase::idle;
-    if (ImGui::MenuItem("Connections", nullptr, false, !sharing))
-      open(ConnectionPage::connect);
-    if (ImGui::MenuItem(sharing ? "Sharing status" : "Share this machine"))
-      open(ConnectionPage::share);
-    if (ImGui::MenuItem("Keyboard and mouse", nullptr, false, !sharing))
-      open(ConnectionPage::input);
+  const bool sharing = ui.share.phase != SharePhase::idle;
+  if (quick) {
+    ImGui::TextColored(theme::rgba(theme::highlight), "KVMux");
+    ImGui::TextDisabled("Host key   %s", host_key_name(config.host_scancode));
+    ImGui::Separator();
+    if (ImGui::MenuItem(sharing ? "Sharing status" : "Connections..."))
+      open_settings(ui,
+                    sharing ? ConnectionPage::share : ConnectionPage::connect);
+    if (!sharing && ImGui::MenuItem("Share this machine..."))
+      open_settings(ui, ConnectionPage::share);
+    if (media_menu_item("Screenshot: Full screen", view.valid_visible_cpu_frame,
+                        frame_reason(view.valid_visible_cpu_frame)))
+      queue_screenshot(ui.media, ui.recording->snapshot(*view.frame));
+    ImGui::Separator();
+  } else if (ImGui::BeginMenu("连接")) {
+    if (ImGui::MenuItem("Connections...", nullptr, false, !sharing))
+      open_settings(ui, ConnectionPage::connect);
+    if (ImGui::MenuItem(sharing ? "Sharing status" : "Share this machine..."))
+      open_settings(ui, ConnectionPage::share);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("显示")) {
@@ -1318,39 +1350,67 @@ void append_command_menus(UiState& ui, const SessionView& view,
       ImGui::EndDisabled();
       ImGui::EndMenu();
     }
+    ImGui::Separator();
     if (ImGui::MenuItem(ui.overlay.fullscreen ? "Exit fullscreen"
                                               : "Fullscreen")) {
       ui.overlay.fullscreen = !ui.overlay.fullscreen;
       SDL_SetWindowFullscreen(ui.window, ui.overlay.fullscreen);
     }
     ImGui::MenuItem("Status overlay", nullptr, &ui.overlay.show_status);
-    if (ImGui::MenuItem("Diagnostics", nullptr, ui.overlay.diagnostics_open))
-      ui.overlay.diagnostics_open = !ui.overlay.diagnostics_open;
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("输入")) {
-    if (media_menu_item(
-            "Type ASCII", !ui.connection.capture_only,
-            ui.connection.capture_only ? "当前没有控制连接" : nullptr))
-      ui.paste.open = true;
-    if (media_menu_item(
-            "Chinese paste (Windows hex)", !ui.connection.capture_only,
-            ui.connection.capture_only ? "当前没有控制连接" : nullptr))
+    if (ImGui::MenuItem("Keyboard and mouse...", nullptr, false, !sharing))
+      open_settings(ui, ConnectionPage::input);
+    const bool control = !sharing && !ui.connection.capture_only;
+    if (ImGui::MenuItem("Keep target awake", nullptr, &config.keep_alive,
+                        control))
+      actions.add(action(UiActionKind::set_keep_alive));
+    ImGui::Separator();
+    ImGui::TextDisabled("SIMULATED TYPING");
+    const char* reason = sharing ? "Stop sharing first."
+                         : ui.connection.capture_only
+                             ? "Choose a control target first."
+                             : nullptr;
+    if (media_menu_item("Type ASCII...", !reason, reason)) ui.paste.open = true;
+    if (!reason && (view.relay_control_open ||
+                    ui.connection.control_target == ControlTarget::relay))
+      reason = "Windows hex typing requires a local serial connection.";
+    if (media_menu_item("Chinese paste (Windows hex)...", !reason, reason))
       ui.paste.hex_open = true;
+    ImGui::Separator();
+    ImGui::TextDisabled("SEND TO TARGET");
+    const auto* blocked = input_reason(ui, view);
+    if (media_menu_item("Send Ctrl+Alt+Del", !blocked, blocked))
+      queue_special(actions, SpecialKeys::control_alt_delete);
+    if (media_menu_item("Send Alt+Tab", !blocked, blocked))
+      queue_special(actions, SpecialKeys::alt_tab);
     ImGui::EndMenu();
   }
-  if (ImGui::BeginMenu("动作")) {
+  if (ImGui::BeginMenu("媒体")) {
     append_media_menu(ui, view, actions);
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu("工具")) {
+    if (ImGui::MenuItem("连接检查   Doctor..."))
+      open_tool(ui, ToolPage::doctor);
+    if (ImGui::MenuItem("实时诊断   Diagnostics", nullptr,
+                        &ui.overlay.diagnostics_open)) {
+      ui.tool = ToolPage::none;
+      ui.connection.open_connections = false;
+    }
     ImGui::Separator();
-    const bool control = !ui.connection.capture_only;
-    const char* control_reason = control ? nullptr : "当前没有控制连接";
-    if (media_menu_item("Send Ctrl+Alt+Del", control, control_reason))
-      queue_special(actions, SpecialKeys::control_alt_delete);
-    if (media_menu_item("Send Alt+Tab", control, control_reason))
-      queue_special(actions, SpecialKeys::alt_tab);
-    if (control &&
-        ImGui::MenuItem("Keep target awake", nullptr, &config.keep_alive))
-      actions.add(action(UiActionKind::set_keep_alive));
+    if (ImGui::MenuItem(ui.benchmark.worker.valid()
+                            ? "性能测试   Benchmark (running)..."
+                            : "性能测试   Benchmark..."))
+      open_tool(ui, ToolPage::benchmark);
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu("帮助")) {
+    if (ImGui::MenuItem("快速上手   Quick guide..."))
+      open_tool(ui, ToolPage::guide);
+    if (ImGui::MenuItem("关于   About KVMux..."))
+      open_tool(ui, ToolPage::about);
     ImGui::EndMenu();
   }
 }
@@ -1359,6 +1419,19 @@ void append_command_menus(UiState& ui, const SessionView& view,
 
 void sync_media_feedback(UiState& ui, const RecordingStatus& media_status) {
   auto& media = ui.media;
+  if (media_status.last_recording_path != media.displayed_recording_path) {
+    media.displayed_recording_path = media_status.last_recording_path;
+    if (!media.displayed_recording_path.empty())
+      set_media_notice(media,
+                       "Recording saved: " +
+                           media.displayed_recording_path.filename().string(),
+                       false);
+  }
+  if (media_status.error != media.displayed_recording_error) {
+    media.displayed_recording_error = media_status.error;
+    if (!media_status.error.empty())
+      set_media_notice(media, media_status.error, true);
+  }
   if (media_status.snapshot_error != media.displayed_snapshot_error) {
     media.displayed_snapshot_error = media_status.snapshot_error;
     if (!media.displayed_snapshot_error.empty()) {
@@ -1369,7 +1442,14 @@ void sync_media_feedback(UiState& ui, const RecordingStatus& media_status) {
   }
   if (media_status.last_snapshot_path != media.displayed_snapshot_path) {
     media.displayed_snapshot_path = media_status.last_snapshot_path;
-    if (!media.displayed_snapshot_path.empty()) media.snapshot_queued = false;
+    if (!media.displayed_snapshot_path.empty()) {
+      media.snapshot_queued = false;
+      if (media_status.snapshot_error.empty())
+        set_media_notice(media,
+                         "Screenshot saved: " +
+                             media.displayed_snapshot_path.filename().string(),
+                         false);
+    }
   }
   if (media_status.scroll_error != media.displayed_scroll_error) {
     media.displayed_scroll_error = media_status.scroll_error;
@@ -1384,6 +1464,11 @@ void sync_media_feedback(UiState& ui, const RecordingStatus& media_status) {
   if (media_status.last_scroll_path != media.displayed_scroll_path) {
     media.displayed_scroll_path = media_status.last_scroll_path;
     if (!media.displayed_scroll_path.empty()) {
+      if (media_status.scroll_error.empty())
+        set_media_notice(media,
+                         "Scrolling screenshot saved: " +
+                             media.displayed_scroll_path.filename().string(),
+                         false);
       clear_scroll_ui(media);
     }
   }
@@ -1475,7 +1560,8 @@ UiActions draw_chrome(UiState& ui, const SessionView& view) {
   ui.overlay.chrome_visible =
       !view.remote_input &&
       (!ui.overlay.fullscreen || ui.overlay.open_floating_menu ||
-       ui.connection.open_connections || now < ui.overlay.chrome_until ||
+       ui.connection.open_connections || ui.tool != ToolPage::none ||
+       now < ui.overlay.chrome_until ||
        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
   const auto overlay_flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
@@ -1501,11 +1587,16 @@ UiActions draw_chrome(UiState& ui, const SessionView& view) {
       append_command_menus(ui, view, actions);
       ImGui::SetNextWindowPos(
           {viewport->Pos.x + floating_menu_at.x,
-           viewport->Pos.y + floating_menu_at.y + FloatingMenuIcon::size},
-          ImGuiCond_Appearing);
+           viewport->Pos.y + floating_menu_at.y +
+               (floating_menu_at.y > viewport->Size.y * .5F
+                    ? 0.F
+                    : FloatingMenuIcon::size)},
+          ImGuiCond_Appearing,
+          {floating_menu_at.x > viewport->Size.x * .5F ? 1.F : 0.F,
+           floating_menu_at.y > viewport->Size.y * .5F ? 1.F : 0.F});
       if (ImGui::BeginPopup("Floating menu")) {
         record_local_region(ui);
-        append_command_menus(ui, view, actions);
+        append_command_menus(ui, view, actions, true);
         ImGui::EndPopup();
       }
       if (ui.paste.open) {
@@ -1576,8 +1667,14 @@ UiActions draw_video(UiState& ui, const SessionView& view) {
   } else {
     ui.media.displayed_video_rect = {};
     actions.add(action(UiActionKind::set_video_rect));
-    constexpr const char* guide =
-        "选择视频源 → 开始预览 → 连接控制 → 点击画面开始控制";
+    const char* guide =
+        ui.share.phase != SharePhase::idle
+            ? "Sharing session   ·   Connections > Sharing status"
+        : (view.relay_video_open || view.relay_control_open)
+            ? "Waiting for relay video   ·   工具 > Doctor"
+        : ui.connection.capture_only
+            ? "View only   ·   Choose a source and start preview"
+            : "选择视频源 → 开始预览 → 连接控制 → 点击画面开始控制";
     constexpr float logo = 96.F;
     const ImVec2 text_size = ImGui::CalcTextSize(guide);
     const float block =
@@ -1638,7 +1735,7 @@ UiActions draw_video(UiState& ui, const SessionView& view) {
                         theme::packed(theme::bg, wash), 4.F);
     draw->AddText(pos, theme::packed(theme::text, ink), hint);
   } else if (view.snapshot.input_state == InputState::preview &&
-             view.has_texture) {
+             view.has_texture && !input_reason(ui, view)) {
     char hint[128];
     std::snprintf(hint, sizeof(hint), "点击画面开始控制，Host 键：%s",
                   host_key_name(ui.config->host_scancode));
@@ -1873,13 +1970,311 @@ void draw_banners(UiState& ui, const SessionView& view) {
   const bool remote = view.remote_input;
   draw_one_banner(ui, "Error banner", errors, ui.overlay.dismissed_errors,
                   remote, y, true);
-  if (!ui.media.media_is_error) {
-    draw_one_banner(ui, "Notice", ui.media.media_message,
-                    ui.overlay.dismissed_notice, remote, y, false);
+  auto& media = ui.media;
+  if (media.media_is_error || media.media_message.empty()) return;
+  if (std::chrono::steady_clock::now() >= media.notice_until) {
+    media.media_message.clear();
+    return;
+  }
+  const float width = std::max(1.F, viewport->Size.x - 32.F);
+  const auto* text = media.media_message.c_str();
+  const auto size = ImGui::CalcTextSize(text, nullptr, false, width);
+  const float x = viewport->Pos.x + (viewport->Size.x - size.x) * 0.5F;
+  auto* draw = ImGui::GetForegroundDrawList();
+  draw->AddRectFilled({x - 12.F, y}, {x + size.x + 12.F, y + size.y + 16.F},
+                      theme::packed(theme::surface), 6.F);
+  draw->AddText(nullptr, 0.F, {x, y + 8.F}, theme::packed(theme::text), text,
+                nullptr, width);
+}
+
+namespace {
+void benchmark_panel(BenchmarkUi& bench) {
+  section("Local codec benchmark");
+  ImGui::TextUnformatted(
+      "3840 x 2160   ·   60 fps   ·   40 Mbit/s   ·   300 frames");
+  hint(
+      "Synthetic video only. Capture, network and display time are excluded. "
+      "Running this test can slow a live session.");
+  ImGui::Spacing();
+  const bool running = bench.worker.valid();
+  ImGui::BeginDisabled(running);
+  for (auto codec : {VideoCodec::h264, VideoCodec::hevc}) {
+    if (codec == VideoCodec::hevc) ImGui::SameLine();
+    if (ImGui::RadioButton(codec == VideoCodec::h264 ? "H.264" : "H.265",
+                           codec == bench.codec) &&
+        bench.codec != codec) {
+      bench.codec = codec;
+      bench.result.reset();
+      bench.error.clear();
+    }
+  }
+  ImGui::EndDisabled();
+  if (running) {
+    char progress[64];
+    int frames = bench.progress.load(std::memory_order_relaxed);
+    std::snprintf(progress, sizeof(progress), "%d / %d frames", frames,
+                  benchmark_frames);
+    ImGui::ProgressBar(static_cast<float>(frames) / benchmark_frames,
+                       {-1.F, 0.F}, progress);
+    if (bench.stop.stop_requested())
+      hint("Cancelling...");
+    else if (ImGui::Button("Cancel test"))
+      bench.stop.request_stop();
+    ImGui::SameLine();
+    ImGui::TextWrapped("Closing this panel keeps the test running.");
+  } else if (action_button(bench.result ? "Run again" : "Run benchmark", true,
+                           nullptr, true)) {
+    bench.stop = std::stop_source{};
+    bench.progress = 0;
+    bench.result.reset();
+    bench.error.clear();
+    bench.worker = std::async(std::launch::async, benchmark_codec, bench.codec,
+                              std::ref(bench.progress), bench.stop.get_token());
+  }
+  if (!bench.error.empty()) hint(bench.error.c_str(), theme::warn);
+  if (!bench.result) return;
+  const auto& r = *bench.result;
+  section("Results");
+  ImGui::TextColored(theme::rgba(theme::highlight),
+                     "%.2f fps    ·    %.2f ms median", r.fps,
+                     r.pipeline.p50_ms);
+  if (ImGui::BeginTable(
+          "latency", 4,
+          ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
+    for (const char* column : {"Stage", "First (ms)", "P50 (ms)", "P95 (ms)"})
+      ImGui::TableSetupColumn(column);
+    ImGui::TableHeadersRow();
+    auto row = [](const char* title, StageTiming t) {
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(title);
+      for (double value : {t.first_ms, t.p50_ms, t.p95_ms}) {
+        ImGui::TableNextColumn();
+        ImGui::Text("%.2f", value);
+      }
+    };
+    row("Encode", r.encode);
+    row("Decode", r.decode);
+    row("Pipeline", r.pipeline);
+    ImGui::EndTable();
+  }
+  hint(
+      "P50 is the median. P95 covers 95% of frames. Both exclude the first "
+      "frame.");
+  if (ImGui::CollapsingHeader("Encoder and decoder details")) {
+    ImGui::TextWrapped("%s", r.encoder.c_str());
+    ImGui::TextWrapped("%s", r.decoder.c_str());
   }
 }
 
+void doctor_panel(UiState& ui, const SessionView& view) {
+  section("Live session check");
+  hint("Reads current status without opening devices or sending input.");
+  auto check = [](const char* label, bool ready, const std::string& detail) {
+    ImGui::Spacing();
+    ImGui::TextColored(theme::rgba(ready ? theme::ok : theme::warn), "%s   %s",
+                       label, ready ? "Ready" : "Check");
+    ImGui::TextWrapped("%s", detail.c_str());
+  };
+  const bool sharing = ui.share.phase != SharePhase::idle;
+  if (sharing) {
+    const bool local = std::strncmp(ui.share.bind_address, "127.", 4) == 0;
+    if (ui.share.phase != SharePhase::running)
+      hint(ui.share.phase == SharePhase::starting ? "Starting Share..."
+                                                  : "Stopping Share...");
+    else {
+      check("Listener", !local,
+            std::string(ui.share.bind_address) + ":" +
+                std::to_string(ui.share.control_port));
+      if (local)
+        hint(
+            "Only this computer can connect. Stop sharing and bind to this "
+            "computer's LAN address.");
+      else if (std::strcmp(ui.share.bind_address, "0.0.0.0") == 0)
+        hint(
+            "Use this computer's LAN address on the client. All interfaces are "
+            "listening.");
+      if (ui.share.media_reason == relay::MediaReason::source_stale)
+        hint(
+            "Video exceeded the sender's freshness limit. Check the encoder, "
+            "then try H.264 or a smaller capture mode.",
+            theme::warn);
+      else if (ui.share.media_reason ==
+               relay::MediaReason::frame_exceeds_rate_budget)
+        hint(
+            "The frame exceeds the transport budget. Try a size profile or "
+            "lower resolution.",
+            theme::warn);
+      section("Share status");
+      ImGui::TextWrapped("%s", ui.share.status.c_str());
+    }
+  } else {
+    if (!ui.share.error.empty()) check("Last share", false, ui.share.error);
+    const auto& form = ui.connection;
+    check("Video", view.video.ready,
+          view.video.ready ? view.resolution : link_status_text(view.video));
+    if (!view.video.ready)
+      hint(form.video_source == VideoSource::relay
+               ? "Confirm the sender is sharing on its LAN address. Check the "
+                 "host, both UDP ports and the sender's Media status."
+               : "Select a capture device and mode, then start preview.");
+    if (form.control_target == ControlTarget::none)
+      hint("View only. Keyboard and mouse are disabled.");
+    else {
+      const auto& c = view.snapshot.control;
+      const bool ready =
+          view.control.ready && c.target_usb_ready && c.release_confirmed;
+      check("Control", ready,
+            !view.control.ready   ? link_status_text(view.control)
+            : !c.target_usb_ready ? "Check the target USB connection."
+            : !c.release_confirmed
+                ? "Waiting for input release confirmation."
+                : "Target USB connected. Input release confirmed.");
+      if (!view.control.ready)
+        hint(form.control_target == ControlTarget::relay
+                 ? "Check the control host and port. A stalled session needs "
+                   "fresh video."
+                 : "Check the serial port, CH9329 baud rate and USB "
+                   "connection.");
+    }
+    if (view.relay_video && !view.relay_video->decoder_diagnostic.empty()) {
+      section("Decoder");
+      hint(view.relay_video->decoder_diagnostic.c_str());
+    }
+  }
+  ImGui::Spacing();
+  if (ImGui::Button(sharing ? "Sharing status" : "Connections..."))
+    open_settings(ui,
+                  sharing ? ConnectionPage::share : ConnectionPage::connect);
+  ImGui::SameLine();
+  if (ImGui::Button("View diagnostics")) {
+    ui.overlay.diagnostics_open = true;
+    ui.tool = ToolPage::none;
+  }
+}
+
+void draw_tool(UiState& ui, const SessionView& view) {
+  auto& bench = ui.benchmark;
+  if (bench.worker.valid() && bench.worker.wait_for(std::chrono::seconds(0)) ==
+                                  std::future_status::ready) {
+    try {
+      auto result = bench.worker.get();
+      if (!bench.stop.stop_requested()) bench.result = std::move(result);
+    } catch (const std::exception& error) {
+      bench.error = error.what();
+    }
+    if (bench.stop.stop_requested()) bench.error = "Test cancelled.";
+    if (ui.tool != ToolPage::benchmark)
+      set_media_notice(ui.media,
+                       bench.result
+                           ? "Benchmark complete. See 工具 > Benchmark."
+                           : bench.error,
+                       !bench.result);
+  }
+  if (ui.tool == ToolPage::none || view.remote_input) return;
+  const char* title = ui.tool == ToolPage::doctor      ? "Doctor"
+                      : ui.tool == ToolPage::benchmark ? "Benchmark"
+                      : ui.tool == ToolPage::guide     ? "Quick guide"
+                                                       : "About KVMux";
+  const auto* viewport = ImGui::GetMainViewport();
+  const float em = ImGui::GetFontSize();
+  const float width =
+      std::min(42.F * em, std::max(1.F, viewport->Size.x - 16.F));
+  const bool growing =
+      ui.tool == ToolPage::benchmark || ui.tool == ToolPage::doctor;
+  ImGui::SetNextWindowPos(
+      {viewport->Pos.x + viewport->Size.x * .5F,
+       viewport->Pos.y +
+           (growing ? ImGui::GetFrameHeight() + 8.F : viewport->Size.y * .5F)},
+      ImGuiCond_Appearing, {.5F, growing ? 0.F : .5F});
+  ImGui::SetNextWindowSize({width, 0.F});
+  ImGui::SetNextWindowSizeConstraints(
+      {width, 0.F},
+      {width,
+       std::max(1.F, viewport->Size.y - 2 * ImGui::GetFrameHeight() - 16.F)});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {em, em});
+  ImGui::PushStyleVar(ImGuiStyleVar_SeparatorTextBorderSize, 1.F);
+  bool open = true;
+  if (ImGui::Begin(title, &open,
+                   ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoCollapse |
+                       ImGuiWindowFlags_NoSavedSettings)) {
+    record_local_region(ui);
+    switch (ui.tool) {
+      case ToolPage::benchmark:
+        benchmark_panel(bench);
+        break;
+      case ToolPage::doctor:
+        doctor_panel(ui, view);
+        break;
+      case ToolPage::guide: {
+        section("Connect");
+        hint(
+            "Choose local devices or a relay in Connections. For one remote "
+            "computer, use one relay for video and control.");
+        section("Control");
+        ImGui::TextWrapped(
+            "Click live video to take control. Press %s to release the "
+            "keyboard and mouse.",
+            host_key_name(ui.config->host_scancode));
+        hint(
+            "Click the floating logo to release control and open quick "
+            "actions. Drag to reposition it. In relative mode, press the Host "
+            "key first.");
+        section("Capture");
+        hint(
+            "Select a region in Media, drag across the video and press Enter "
+            "to confirm or Esc to cancel. Screenshots go to Downloads.");
+        if (ImGui::Button("Check connection")) open_tool(ui, ToolPage::doctor);
+        break;
+      }
+      case ToolPage::about: {
+        if (ui.brand_texture) {
+          ImGui::Image(static_cast<ImTextureID>(ui.brand_texture),
+                       {4 * em, 4 * em});
+          ImGui::SameLine();
+        }
+        ImGui::BeginGroup();
+        const auto name = application_name();
+        const auto version = application_version();
+        ImGui::TextColored(theme::rgba(theme::highlight), "%.*s   %.*s",
+                           static_cast<int>(name.size()), name.data(),
+                           static_cast<int>(version.size()), version.data());
+        ImGui::TextDisabled(
+            "%s   ·   SDL %d.%d.%d   ·   Dear ImGui %s", SDL_GetPlatform(),
+            SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
+            SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
+            SDL_VERSIONNUM_MICRO(SDL_GetVersion()), ImGui::GetVersion());
+        ImGui::EndGroup();
+        section("KVM over USB and LAN");
+        hint(
+            "View a capture card and control another computer through CH9329. "
+            "Use LAN sharing only on a trusted network.");
+        ImGui::Spacing();
+        ImGui::TextLinkOpenURL("Project on GitHub",
+                               "https://github.com/nerdneilsfield/KVMux");
+        ImGui::SameLine();
+        ImGui::TextLinkOpenURL(
+            "Release notes",
+            "https://github.com/nerdneilsfield/KVMux/releases");
+        ImGui::Separator();
+        hint(
+            "Copyright 2026 DengQi. KVMux source is MIT licensed. Bundled "
+            "dependencies have separate licenses.");
+        break;
+      }
+      case ToolPage::none:
+        break;
+    }
+  }
+  ImGui::End();
+  ImGui::PopStyleVar(2);
+  if (!open) ui.tool = ToolPage::none;
+}
+
+}  // namespace
 UiActions draw_diagnostics(UiState& ui, const SessionView& view) {
+  draw_tool(ui, view);
   UiActions actions;
   if (!(ui.overlay.diagnostics_open && !view.remote_input)) return actions;
   const auto* viewport = ImGui::GetMainViewport();
@@ -2023,6 +2418,8 @@ void draw_menu_icon(UiState& ui, const SessionView& view) {
   const ImVec2 mouse = ImGui::GetMousePos();
   const bool hovered = mouse.x >= pos.x && mouse.x < end.x &&
                        mouse.y >= pos.y && mouse.y < end.y;
+  if (hovered && !icon.buttons && !view.remote_input)
+    ImGui::SetTooltip("Quick actions · Drag to move");
   draw->AddRectFilled(pos, end,
                       ImGui::GetColorU32(icon.buttons ? ImGuiCol_ButtonActive
                                          : hovered    ? ImGuiCol_ButtonHovered

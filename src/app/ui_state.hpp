@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <optional>
 #include <string>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "network/relay_client.hpp"
 #include "support/config.hpp"
 #include "support/diagnostics.hpp"
+#include "video/codec/codec_benchmark.hpp"
 
 namespace kvmux {
 
@@ -366,6 +368,9 @@ struct ConnectionForm {
 
 struct MediaUi {
   std::string media_message;
+  std::chrono::steady_clock::time_point notice_until{};
+  std::filesystem::path displayed_recording_path;
+  std::string displayed_recording_error;
   bool media_is_error{false};
   std::filesystem::path displayed_snapshot_path;
   std::filesystem::path displayed_scroll_path;
@@ -416,7 +421,7 @@ struct OverlayFlags {
   bool popup_open{false};
   bool local_ui_input_seen{false};
   std::string dismissed_errors;
-  std::string dismissed_notice;
+
   FloatingMenuIcon menu_icon{};
   std::vector<ImVec4> local_regions;
 };
@@ -463,6 +468,7 @@ inline constexpr const char* kShareEncodings[] = {
     "H.265 size"};
 struct ShareUi {
   SharePhase phase{SharePhase::idle};
+  relay::MediaReason media_reason{relay::MediaReason::none};
   int encoding{0};
   char bind_address[64]{"127.0.0.1"};
   int control_port{17000};
@@ -471,9 +477,19 @@ struct ShareUi {
   std::string status;
 };
 
-// Panels mutate these groups. config, recording, and the window are the
-// objects the draw code already wrote; they are not session calls.
+enum class ToolPage { none, doctor, benchmark, guide, about };
+struct BenchmarkUi {
+  VideoCodec codec{VideoCodec::h264};
+  std::atomic<int> progress{};
+  std::stop_source stop;
+  std::optional<BenchmarkResult> result;
+  std::string error;
+  std::future<BenchmarkResult> worker;
+};
 struct UiState {
+  ToolPage tool{ToolPage::none};
+  BenchmarkUi benchmark;
+
   ConnectionForm connection;
   MediaUi media;
   PasteUi paste;
@@ -561,6 +577,13 @@ struct UiActions {
 
 // Saves the dragged rectangle into MediaUi. A failed confirm stays in
 // selection so the user can drag again.
+inline void set_media_notice(MediaUi& media, std::string text, bool error) {
+  media.media_message = std::move(text);
+  media.media_is_error = error;
+  media.notice_until =
+      std::chrono::steady_clock::now() + std::chrono::seconds(4);
+}
+
 inline void commit_region(MediaUi& media, int width, int height) {
   const auto mapped =
       width > 0 && height > 0
@@ -580,8 +603,7 @@ inline void commit_region(MediaUi& media, int width, int height) {
                   mapped->width, mapped->height, mapped->x, mapped->y,
                   crop->width, crop->height, crop->x, crop->y);
     media.saved_region = crop;
-    media.media_message = "Region saved.";
-    media.media_is_error = false;
+    set_media_notice(media, "Region saved.", false);
     media.region_selecting = false;
     media.region_dragging = false;
     media.region_ready = false;
@@ -633,15 +655,9 @@ inline void clear_saved_region(MediaUi& media) {
   if (!media.saved_region) return;
   const FrameCrop crop = *media.saved_region;
   media.saved_region.reset();
-  media.media_message = "Region cleared.";
-  media.media_is_error = false;
+  set_media_notice(media, "Region cleared.", false);
   spdlog::debug("region clear: x={} y={} width={} height={}", crop.x, crop.y,
                 crop.width, crop.height);
-}
-
-inline void set_media_notice(MediaUi& media, std::string text, bool error) {
-  media.media_message = std::move(text);
-  media.media_is_error = error;
 }
 
 inline void clear_scroll_ui(MediaUi& media) noexcept {

@@ -74,7 +74,7 @@ see the [verification record](docs/acceptance.md) before choosing hardware.
 2. Open **Connections**. Leave **Video source** on **Local device**. Choose
    **Capture device** and **Capture mode**, then select **Start preview**.
 3. Leave **Control target** on **Local serial**. Choose **Serial port** and
-   **Baud rate**, then select **Connect**. The default is **9600**; use the
+   **Baud rate**, then select **Connect serial**. The default is **9600**; use the
    actual rate configured on your CH9329.
 4. Wait for fresh video and ready control. The connection popup closes when
    both are ready. Click the video to capture keyboard and mouse input; this
@@ -130,7 +130,7 @@ confirmed release. Logs record counts, phase, and the cancel reason only.
 
 ## Capture screenshots and recordings
 
-Open **Media** from the top menu **动作**, or from the floating KVMux logo menu.
+Open **媒体** in the menu bar or the floating KVMux logo menu.
 A screenshot saves the native decoded video only—never menus, the mouse
 pointer, or the status overlay—to your system **Downloads** folder as
 `kvmux_YYYYMMDD_HHMMSS.jpeg`. If that name already exists, KVMux adds a suffix.
@@ -147,7 +147,7 @@ Escape or **取消** leaves without saving. Pointer events during selection stay
 on this computer. The Host key stays local. The outline stays until **Clear
 region**.
 
-**Start scrolling** needs a saved region and only scrolls downward. When a
+**Start scrolling screenshot** needs a saved region and only scrolls downward. When a
 control connection is ready, KVMux activates control and uses each downward
 wheel step with the next fresh frame. When no control connection is available,
 KVMux automatically enters passive scrolling mode: draw the region inside the
@@ -231,7 +231,7 @@ for encoder requirements and the GUI's **Decode** setting.
 
 Press the **Host key** to return to Preview. It is never sent to the target.
 The defaults are **Right Command** on macOS and **Right Control** on Windows/Linux.
-In **Connections**, you can instead choose **Host: Right Control** on macOS or
+In **输入 → Keyboard and mouse**, you can instead choose **Host: Right Control** on macOS or
 **Host: Right GUI** on Windows/Linux.
 
 The top menu hides while input is captured or recovering. Click the translucent
@@ -239,11 +239,16 @@ KVMux logo floating button to release input and open its menu. Drag the button
 to move it without sending that drag to the target. In **Relative** mouse mode,
 press Host to unlock the pointer first. In fullscreen, move to the top edge
 after release to show the top menu. **Status overlay** toggles the bottom metrics;
-**Diagnostics** shows connection details. The floating position and overlay
-visibility are not saved.
+the floating position and overlay visibility are not saved.
+
+Open **工具 → Doctor** to check video, control and sharing status, or
+**Diagnostics** for detailed counters. **Benchmark** runs a local 4K codec
+test on synthetic frames. Closing the panel keeps it running. Use **Cancel
+test** to stop it. The results exclude capture, network and display time.
+**帮助** contains the quick guide and **About KVMux**.
 
 System-reserved shortcuts may stay on your own computer. Use **Send Ctrl+Alt+Del**
-or **Send Alt+Tab** in **Connections** when needed. If input stays held after a
+or **Send Alt+Tab** in **输入** when needed. If input stays held after a
 serial-link failure, software cannot confirm its release; reconnect the target's
 USB HID cable if needed. For video, input or serial problems, see
 [LAN troubleshooting](docs/lan-relay.md#troubleshooting-video-appears-but-input-does-not-work).

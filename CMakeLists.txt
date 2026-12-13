@@ -55,6 +55,7 @@ add_library(kvmux_core STATIC
     src/support/crc32.cpp
     src/support/config.cpp
     src/support/diagnostics.cpp
+    src/video/codec/codec_benchmark.cpp
     src/video/codec/codec_factory.cpp
     src/video/codec/ffmpeg_decoder.cpp
     src/video/codec/ffmpeg_encoder.cpp

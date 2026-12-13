@@ -1149,7 +1149,10 @@ void Recording::worker() {
       }
       av_packet_free(&packet);
       if (result >= 0) result = av_write_trailer(impl_->format);
-      if (impl_->format->pb) avio_closep(&impl_->format->pb);
+      if (impl_->format->pb) {
+        const int closed = avio_closep(&impl_->format->pb);
+        if (result >= 0) result = closed;
+      }
       const std::string encoder = impl_->encoder_name;
       const unsigned frames = impl_->frames_written;
       sws_freeContext(impl_->convert);
@@ -1163,6 +1166,10 @@ void Recording::worker() {
         status_.state =
             result < 0 ? RecordingState::failed : RecordingState::idle;
         path = status_.output_path;
+        if (result < 0)
+          status_.error = "Could not finalize recording: " + av_error(result);
+        else if (status_.error.empty() && frames > 0)
+          status_.last_recording_path = path;
       }
       log_recording_result("stop", result < 0 ? "failed" : "ok", encoder, path,
                            frames, result < 0 ? av_error(result) : "");
