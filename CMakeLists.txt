@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
 
 if(APPLE)
-    project(KVMux VERSION 1.0.4 LANGUAGES C CXX OBJCXX)
+    project(KVMux VERSION 0.1.4 LANGUAGES C CXX OBJCXX)
 else()
-project(KVMux VERSION 1.0.4 LANGUAGES C CXX)
+project(KVMux VERSION 0.1.4 LANGUAGES C CXX)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

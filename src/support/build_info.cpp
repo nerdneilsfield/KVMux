@@ -4,6 +4,6 @@ namespace kvmux {
 
 std::string_view application_name() noexcept { return "KVMux"; }
 
-std::string_view application_version() noexcept { return "1.0.4"; }
+std::string_view application_version() noexcept { return "0.1.4"; }
 
 }  // namespace kvmux
