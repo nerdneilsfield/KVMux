@@ -1,0 +1,13 @@
+# Windows App SDK 文本识别 (Microsoft.Windows.AI.Imaging.TextRecognizer)
+- 引用：Microsoft Learn, Get started with text recognition (OCR) in the Windows App SDK, updated 2026-12-07, https://learn.microsoft.com/en-us/windows/ai/apis/text-recognition ；What are Windows AI APIs https://learn.microsoft.com/en-us/windows/ai/apis/ (updated 2026-12-07)；TextRecognizer 类 https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.ai.imaging.textrecognizer (updated 2026-09-30)。
+- 阅读程度：全文（前两页）、部分（类页）
+- 主张：该 API 目前只在带 NPU 的设备（Copilot+ PC）上可用，GPU/CPU 不支持；输出字符/词/行/多边形边界/置信度；无版面/Markdown。
+- 证据：
+  - 文档：“They run exclusively on devices with a neural processing unit (NPU)”，比旧 Windows.Media.Ocr 更快更准（微软自述，无数字）。硬件表：Text Recognition (OCR) NPU(Copilot+) 可用，GPU 不支持，CPU 不支持。
+  - 调用：C++/WinRT 示例使用 TextRecognizer::GetReadyState / EnsureReadyAsync / CreateAsync / RecognizeTextFromImage(ImageBuffer)；结果 RecognizedText.Lines()->Words()，word.BoundingBox()（四角点多边形）和 MatchConfidence()。
+  - 页面提示：“Characters that are illegible or small in size can generate inaccurate results.”
+  - 类页适用的 Windows App SDK 版本为 1.7、1.8、2.0 及 2.0-experimental。
+  - 支持语言：本次读到的页面未列出（未查到）。具体最低 Windows 版本：该页未写（未查到）。
+- 局限：依赖 Windows App SDK 运行时（需打包/框架依赖，未查未打包部署要求）；普通 PC 不可用；中文支持未确认。
+- 可信度：高（官方，2026-12 更新）。
+- 与 KVMux 相关的点：只能作为 Copilot+ PC 上的可选加速路径，不能当 Windows 主方案；Windows 主方案仍需 Windows.Media.Ocr 或自带引擎。

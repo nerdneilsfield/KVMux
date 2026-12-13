@@ -1,0 +1,14 @@
+# Tesseract 5
+- 引用：tesseract-ocr/tesseract README https://github.com/tesseract-ocr/tesseract ；releases API https://api.github.com/repos/tesseract-ocr/tesseract/releases/latest ；tessdoc ImproveQuality https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html ；Data-Files https://tesseract-ocr.github.io/tessdoc/Data-Files.html ；Compiling https://tesseract-ocr.github.io/tessdoc/Compiling.html ；Command-Line-Usage https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html ；tessdata_fast/best contents API。2026-12-13。
+- 阅读程度：部分页面（WebFetch 摘要式）
+- 主张：最新稳定 5.5.5（2026-11-26），Apache-2.0；依赖 Leptonica（BSD-2）；有 CMake 构建；输出 txt/hOCR/TSV/ALTO/PAGE/PDF，无 Markdown。
+- 证据：
+  - README：“Major version 5 is the current stable version”；输出格式含 plain text、hOCR、PDF、TSV、ALTO、PAGE；Leptonica 用于图像读写，建议带 zlib/libpng/libtiff。仓库含 CMakeLists.txt 与 autotools。
+  - Compiling 页：需要良好 C++17 支持的编译器；CMake 为受支持工具链之一，但页面没有写 find_package/导出 target 的用法；训练工具才需要 ICU、Pango、Cairo；Windows 可用 vcpkg。
+  - 命令行页：默认输出文本；追加 hocr、tsv、pdf；该页未描述 Markdown 输出。
+  - 模型体积（GitHub API，字节）：tessdata_fast chi_sim.traineddata 2,469,156（约2.4MB）；tessdata_best chi_sim.traineddata 13,077,423（约12.5MiB）。tessdoc：fast 为更小网络的整数化 LSTM，最快但最不准；best 最准但最慢，“大多数用户想要 tessdata_fast”。该页未写 traineddata 许可证（未查到）。
+  - 屏幕截图相关（ImproveQuality）：最好 ≥300 DPI，低分辨率可放大；默认 Otsu 二值化对背景明暗不均（截图/照片常见）表现差，5.0 起有 Adaptive Otsu 与 Sauvola；4.x 需深色字浅色底，深色主题截图可能要先反色；PNG 透明通道会被混合到白底，可能出问题；紧贴裁剪需加约 10px 边距，过大边框可能返回空结果。
+  - 网络搜索摘要（仅摘要，未打开页面）：邮件列表称 LSTM 文本行内部缩放到约 36px 高；有人报告 8px 高文字效果差。该条可信度低。
+- 局限：未查 5.x 对 chi_sim 终端/等宽字体截图的准确率数据，未做实测；未查到速度数字；CMake 作为被依赖库的 config 包导出情况未验证；ALTO/PAGE 在 API 中如何取得未细读。
+- 可信度：中高。版本和体积来自 API；截图问题来自官方 tessdoc；中文终端截图准确率无一手数据。
+- 与 KVMux 相关的点：纯 C++ 库，依赖少（Leptonica），三平台都能自行编译；模型小（fast chi_sim 约 2.4MB）。但对暗色终端/小字号需要自己做反色、放大、二值化预处理；输出是 txt/hOCR/TSV，没有 Markdown，需自行从 hOCR/TSV 的行块几何推断结构。

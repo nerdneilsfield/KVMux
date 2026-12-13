@@ -1,0 +1,13 @@
+# PaddleOCR-VL 论文 (arXiv 2510.14528)
+- 引用：Cheng Cui 等 18 人, "PaddleOCR-VL: Boosting Multilingual Document Parsing via a 0.9B Ultra-Compact Vision-Language Model", arXiv:2510.14528, 2025-10-16 提交，v4 于 2025-11-25 修订, https://arxiv.org/abs/2510.14528 ；HTML https://arxiv.org/html/2510.14528v4
+- 阅读程度：部分页面（HTML 前约 100k/170k 字符，经 WebFetch 摘要）
+- 主张：两阶段文档解析。PP-DocLayoutV2（RT-DETR 检测 + 6 层 Transformer 的指针网络预测阅读顺序）做版面；PaddleOCR-VL-0.9B（NaViT 风格原生分辨率视觉编码器，初始化自 Keye-VL；2 层 MLP 投影；ERNIE-4.5-0.3B 解码器，3D-RoPE）识别文本、表格、公式、图表。支持 109 种语言。
+- 证据：
+  - 训练数据：超过 3000 万样本；阶段 1 为 2900 万图文对（1 epoch），阶段 2 为 270 万指令样本（2 epoch）。版面检测器从 PP-DocLayout_Plus-L 初始化，2 万多样本训练 100 epoch，指针网络再训 200 epoch。
+  - OmniDocBench v1.5：Overall 92.86（次优 MinerU2.5-1.2B 为 90.67）；Text Edit 0.035；公式 CDM 91.22；表格 TEDS 90.89、TEDS-S 94.76；阅读顺序 Edit 0.043。
+  - OmniDocBench v1.0：Overall Edit 0.105(EN)/0.126(ZH)；Text Edit 0.041/0.062；Formula Edit 0.241/0.316；Table TEDS 88.0/92.1；阅读顺序 Edit 0.045/0.063。
+  - 速度：OmniDocBench v1.0 的 PDF，batch 512，单张 A100。PaddleOCR-VL 在 FastDeploy v2.3 为 1.6184 页/秒、2486.4 token/秒；vLLM v0.10.2 为 1.3453 页/秒；SGLang v0.5.2 为 1.1115 页/秒。同条件 MinerU2.5 为 1.0574 页/秒（vLLM）。文中提到测了显存但摘要未给数值。
+  - 论文许可证 CC BY 4.0；代码和权重许可证未在论文摘要中见到（模型卡为 Apache-2.0）。
+- 局限：这是初版（0.9B v1）的论文，不是 1.8；作者自报；基准是文档页；摘要经小模型转述，表格数字应对照原文复核；后 70k 字符（消融、附录）未读。
+- 可信度：中高。arXiv 一手论文，但转述环节有损且结果为自报。
+- 与 KVMux 相关的点：说明识别阶段是按版面框裁剪后逐块送 VLM，因此对「终端/代码」这类单一大块文本，版面检测可能退化为整块；论文未评估终端、BIOS、等宽代码截图。

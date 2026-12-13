@@ -1,0 +1,14 @@
+# paddleocr 3.x 安装、CLI 与服务化
+- 引用：PaddlePaddle, 「Installation」 https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/installation.en.md ；「PaddlePaddle Installation」 https://www.paddleocr.ai/latest/en/version3.x/paddlepaddle_installation.html ；PaddleOCR-VL.en.md ；Apple Silicon 教程 ；PP-StructureV3 / OCR 页的服务化章节
+- 阅读程度：部分页面
+- 主张与证据：
+  - 安装：Python >= 3.9；`pip install paddleocr`（通用 OCR）；`paddleocr[doc-parser]`（PP-StructureV3、VL 等）、`[ie]`、`[trans]`、`[doc2md]`、`[all]`。推理引擎（PaddlePaddle 或 Transformers）需单独装。
+  - paddlepaddle：官方 pip 页写 3.2.0（CPU `-i .../stable/cpu/`，GPU cu118/cu126）；Apple Silicon 教程写 3.2.1 CPU 包；Windows 50 系列 GPU 另有 3.0.0.dev 轮子，Python 3.9-3.12。该页未写 macOS arm64 和 Windows CPU 的支持矩阵，Apple Silicon 教程等于间接证明 macOS arm64 可装（官方 VL 矩阵标 PaddlePaddle 在 Apple Silicon 受支持）。具体 wheel 平台标签未核对。
+  - 新的 `--engine` 选项：paddle_static（默认）、transformers、onnxruntime，可绕开 paddlepaddle 的部分场景。
+  - CLI：`paddleocr ocr -i ...`、`paddleocr pp_structurev3 -i ...`、`paddleocr doc_parser -i ... [--pipeline_version v1.8] [--vl_rec_backend vllm-server|mlx-vlm-server|llama-cpp-server --vl_rec_server_url ...]`、`paddleocr genai_server --model_name PaddleOCR-VL-1.8-0.9B --backend vllm|sglang|fastdeploy --port 8118`。
+  - 服务化：POST /ocr（见 pp-ocrv5-docs）；POST /layout-parsing（见 pp-structurev3-docs），JSON 请求用 Base64 或 URL，响应含 `markdown.text`。VL 的 /layout-parsing 与 PP-StructureV3 的字段是否一致，未读到 VL 服务章节，未查到。默认处理前 10 页。VL 的 genai_server 只服务 VLM 阶段，不是完整文档解析。
+  - Docker 镜像：vLLM（CUDA 12.9）、FastDeploy（约 43 GB）。
+  - 许可证：Apache-2.0。
+- 局限：未查到 Windows CPU 的 paddlepaddle 官方支持声明；依赖体积未查到；训练依赖可能与 Transformers 冲突，官方建议干净环境。
+- 可信度：中。官方文档，但安装页对平台沉默。
+- 与 KVMux 相关的点：KVMux 若调用，需让用户另装 Python 环境并启动本地 HTTP 服务（或由 KVMux 拉起子进程）；C++ 侧只需 HTTP 客户端 + Base64 + JSON，复杂度低但打包和首次安装重。

@@ -1,0 +1,16 @@
+# PP-OCRv5/v6 通用 OCR 文档、C++ 部署与 ONNX 模型
+- 引用：PaddlePaddle, 「General OCR Pipeline」, https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/pipeline_usage/OCR.en.md ；「C++ General OCR Pipeline on Linux」, https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/local_inference/cpp/OCR.html ；HF PaddlePaddle/PP-OCRv5_server_rec_onnx, https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_onnx
+- 阅读程度：部分页面（OCR.en.md 读了前 100k/116k；C++ 页全文摘要；HF 卡摘要）；C++ Windows 指南和 ONNX Runtime C++ 示例未打开
+- 主张：官方文档覆盖 PP-OCRv3/v4/v5/v6，默认模型为 PP-OCRv6_medium（随 PaddleOCR 3.7 发布，PPLCNetV4 骨干，tiny/small/medium 三档）。
+- 证据：
+  - 模型大小（MB，官方表）：检测 v6 medium 59.4 / small 9.6 / tiny 1.9；v5 server 84.3 / mobile 4.7。识别 v6 medium 73.3 / small 20.4 / tiny 4.4；v5 server 81 / mobile 16。
+  - 精度：v6 medium 相对 v5 server 识别约 +5.1%、检测约 +4.6%，在内部评测集上，与 v4/v5 数字不可直接比较。v5 server_det Hmean 83.8，mobile_det 79.0；v5 server_rec 中文平均 86.38，mobile_rec 81.29。
+  - 语言：v6 medium 50 种（tiny 49），含中、英、日和 46 种拉丁文；v5 线另有繁中、韩、泰、希腊、阿拉伯、西里尔、天城文等专用模型。HF v5 server_rec ONNX 卡称支持简中、繁中、英、日，并含手写、竖排。
+  - CPU 速度（官方，T4 + Xeon Gold 6271C，8 线程，paddlepaddle-gpu 3.0.0，paddleocr 3.0.3，仅推理）：v5 mobile_det 57.77 ms/次、server_det 383.15 ms/次、mobile_rec 21.20 ms、server_rec 31.21 ms。v6 耗时未给。
+  - C++：官方有 Linux 的 C++ 通用 OCR demo（`deploy/cpp_infer` 路线），依赖 gcc 8.2（GPU 版 11.2+）、CMake 3.18、OpenCV 4.x（示例 4.7.0）、Paddle Inference 预编译库；运行 `./build/ppocr ocr --input ...`；支持 cpu/gpu、MKL-DNN、fp32/fp16。页面只描述 Paddle Inference，不提 ONNX；有单独 Windows 指南（未读）；未提 macOS。
+  - ONNX：官方 HF 提供 PP-OCRv5 的 *_onnx 模型，用法是 Python `paddleocr ... --engine onnxruntime`（Apache-2.0）；官方 C++ ONNX Runtime 示例未查到（WebSearch 只见非官方 fork，如 elecmonkey/OnnxOCR，仅摘要）。
+  - OCR 服务化：POST /ocr，请求 `file`、`fileType`、`visualize` 与阈值参数；响应 `result.ocrResults[].prunedResult`（含文字与框）；官方给了 C++ HTTP 客户端示例（cpp-httplib + nlohmann/json，POST 到 localhost:8080/ocr）。
+  - 许可证：仓库 Apache-2.0。
+- 局限：只输出文本行和坐标，无 Markdown 结构；v6 速度未给；ONNX 的 det/rec 以外后处理（DB 后处理、CTC 解码）需自己在 C++ 实现，官方没有 ONNX C++ demo（未查到）。
+- 可信度：中高。官方一手；非官方 fork 的说法仅为搜索摘要。
+- 与 KVMux 相关的点：对终端、BIOS、代码截图，纯文本行识别体量小（mobile 约 5+16 MB，v6 tiny 约 6 MB），可内嵌 C++（Paddle Inference 或 ONNX Runtime）；缺点是缩进/列对齐需从框坐标重建，Markdown 要自己拼。

@@ -1,0 +1,16 @@
+# 屏幕截图/网页/UI 的 OCR 与 screenshot-to-markdown 评测证据
+- 引用：(1) Lin et al., WebUIBench, arXiv:2506.07818, 2025-06-09, https://arxiv.org/html/2506.07818v1；(2) Gurbuz et al., ScreenParse / Complete Screen Parsing Supervision, arXiv:2602.14276v2, 2026-05-01, https://arxiv.org/html/2602.14276；(3) Li et al., PureDocBench, arXiv:2605.07492v2, 2026-09-27, https://arxiv.org/html/2605.07492；(4) PaddleOCR-VL-1.8 模型卡 Real5/Wild-OmniDocBench, https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8
+- 阅读程度：(1)(2)(3) 页面经摘要读取，(3) 读了约一半以上但未读全；(4) 部分页面；另有一次 WebSearch（仅摘要）提到 BigDocs-Bench Screenshot2HTML、OCRBench v2、CC-OCR（含 web 文档，但未打开，仅摘要）
+- 主张：没有找到把“网页/终端/UI 截图 + 输出 Markdown/纯文本 + 评测 PaddleOCR-VL/MinerU/dots.ocr 等文档解析模型”结合在一起的基准。
+- 证据：
+  - WebUIBench：719 张真实网页整页截图；OCR 任务是识别红框内文字，指标为字符级 Sørensen-Dice；29 个通用 MLLM（Qwen2-VL-72B 83.4，GPT-4o 79.1，Claude-3.5-Sonnet 77.3，Qwen2-VL-7B 76.1 等），没有任何 OCR 专用模型。
+  - ScreenParse：771K 渲染网页截图、21M UI 元素标注，文字主要来自 DOM；论文不评估转写准确率，没有字符错误率。
+  - PureDocBench：HTML/CSS 渲染文档，Real 轨道含手机拍摄、屏幕翻拍、“带社交媒体压缩的截图”；58 个模型。Real 轨道 Full 分数：PaddleOCR-VL-1.6 54.24、MinerU2.5-Pro 62.56、MinerU2.5 59.15、dots.ocr 55.68；Clean 最高 87.16，Real 平均比 Clean 低 11.61 分。Real 轨道 PaddleOCR-VL-1.6 的 Text Edit 0.529，MinerU2.5-Pro 0.375。
+  - Paddle 自报：Real5-OmniDocBench（把 OmniDocBench v1.5 的 1355 页重新做成 skew/warping/scanning/illumination/screen photography 五种条件）1.8 为 94.67；Wild-OmniDocBench（v1.5 协议，1350 张）91.18；CHAOS-Bench 幻觉率 63.32、仅 12.60% 页面无错。
+- 局限：
+  - Real5 的“屏幕”是拍摄显示器的照片，不是无损屏幕截图；PureDocBench 的源页面是合成的 HTML 文档页，不是真实终端/BIOS/代码界面。
+  - 没有终端、BIOS、代码编辑器的基准。没有滚动拼接长图的基准。
+  - PureDocBench 的 Real 条件下分数大幅下降，说明 OmniDocBench 的 90+ 分不能外推。
+  - 上述摘要里 PureDocBench 的 dots.ocr 分项没读到。
+- 可信度：中（PureDocBench 为第三方，但是 2026 预印本，未确认同行评审）；Real5/Wild/CHAOS 为 Paddle 自报，可信度低到中；其中 CMLOCRBench 等为内部未公开基准。
+- 与 KVMux 相关的点：质量证据缺口很大。需要 KVMux 自建一个小型屏幕截图集（终端、BIOS、代码、Markdown 渲染页、网页、长图）自测，不能依赖榜单。CHAOS-Bench 的 63% 幻觉率提示：对 BIOS/终端里的精确字符串（IP、命令、哈希）需要有“校验或标注不确定”的设计。

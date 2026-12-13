@@ -1,0 +1,14 @@
+# Apple Vision VNRecognizeTextRequest
+- 引用：Apple Developer Documentation（通过 developer.apple.com/tutorials/data/documentation/vision/*.json 读取）：VNRecognizeTextRequest、VNRecognizeTextRequestRevision3、VNRequestTextRecognitionLevel、Recognizing Text in Images、supportedRecognitionLanguages()。2026-12-13。
+- 阅读程度：部分页面
+- 主张：macOS 10.15+ 可用，有 fast/accurate 两条路径；Revision3 自 macOS 13.0；可由 Objective-C 直接调用；输出为行级文本+归一化包围盒，无版面/Markdown。
+- 证据：
+  - VNRecognizeTextRequest 引入：macOS 10.15、iOS 13.0。Revision3：macOS 13.0；Revision1/2 已废弃。
+  - fast：字符检测+小模型，较快较不准；accurate（默认）：神经网络按字符串和行识别。accurate 路径按空白分词，中文的框更可能是整行或行片段。
+  - 中文：recognitionLanguages 中把 zh-Hant / zh-Hans 放首位；中文只能与英文搭配；Vision 不支持中文的语言纠错和 customWords。
+  - Objective-C 声明：supportedRecognitionLanguagesAndReturnError:；VNRequestTextRecognitionLevelFast/Accurate；Revision3 为 static const NSUInteger，所以 Objective-C++ 可直接用。
+  - 简体中文识别的最低 macOS 版本：本次页面没有直接写明（未查到）。上述页面只显示 Revision3（macOS 13）及中文使用规则，推断 macOS 13 起可用，未验证；应在目标机上用 supportedRecognitionLanguages 实测。
+  - 摘要性事实（“minimumTextHeight 默认约 1/32”）来自 WebFetch 模型自述记忆，页面未支持，不采用。
+- 局限：未读到速度/准确率数字；未验证对终端等宽字体、小字的效果。
+- 可信度：高（Apple 官方 JSON），中文最低版本为推断。
+- 与 KVMux 相关的点：macOS 已有适配层 Objective-C++，调用成本最低、零额外分发体积；输出行+框，可用于拼文本。中文需 zh-Hans；无语言纠错。

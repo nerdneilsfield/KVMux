@@ -1,0 +1,14 @@
+# llama.cpp 对 PaddleOCR-VL 的支持
+- 引用：ggml-org/llama.cpp PR #18825 https://github.com/ggml-org/llama.cpp/pull/18825 ；docs/multimodal.md；HF PaddlePaddle/PaddleOCR-VL-1.8-GGUF https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF ；HF 搜索页；llama.cpp issues 搜索页
+- 阅读程度：部分页面（PR、模型卡、列表页经摘要）；CPU 速度部分仅搜索摘要
+- 主张：已合入 llama.cpp master（PR #18825 显示 Merged，页面日期 2026-02-19，日期为推断）。官方 GGUF 存在：PaddlePaddle/PaddleOCR-VL-1.8-GGUF、-1.6-GGUF、-1.5-GGUF；另有 30+ 社区 GGUF（mradermacher、noctrex 等）。
+- 证据：
+  - 用法：需要主模型和 mmproj 两个文件，`llama-server -m ... --mmproj ... --jinja`，或 `llama-cli ... --image x --prompt "OCR:"`；模型卡命令用 `--ctx-size 16384 --parallel 1`；整页解析需配 PaddleOCR 3.8 + PP-DocLayoutV4。
+  - 官方 1.8 GGUF 只有 BF16，没有量化文件；社区有 Q4_K_M、Q8_0。
+  - PR 作者说：模型只有 0.3B 语言模型，只训练了 `OCR:` 等 prompt，会出错；复杂页面应先做版面检测再分区识别；不支持批量，一次一张图。有 `<__media__>` 标记的临时规避办法。
+  - 开放问题（已关闭）：Apple M4 CPU-only/KleidiAI 崩溃 #23631（stale 关闭）、Windows AMD GPU 零输出 #22551（stale 关闭）、1.6 的 peg native 问题 #25339、ARM SVE/NEON 优化 PR #24078 未合入。
+  - docs/multimodal.md 的模型清单不含 PaddleOCR-VL，只在 Important 注记里链接 PR #18825、dots.ocr #17575、DeepSeek-OCR #17400。
+  - CPU 速度：未查到 llama.cpp CPU 的 tokens/s。仅有搜索摘要：Paddle 栈在 Apple Silicon 无 GPU 上 32.65 秒/页（博客，未打开）；社区卡 RTX A4000 上 F16 21 页 118 秒，Q4 约快 1.7 倍（仅摘要）。
+- 局限：未亲自运行；官方 GGUF 是 BF16 对 CPU 偏重；Windows/Apple 上有已报告的崩溃。
+- 可信度：中（PR/模型卡为一手，速度为二手或缺失）。
+- 与 KVMux 相关的点：可行路径是 llama.cpp mtmd 做元素级 OCR；但整页版面检测（PP-DocLayout）不在 llama.cpp 里，需另配 ONNX 或自写分块。跨平台稳定性要实测（Windows AMD、macOS CPU 有崩溃报告）。

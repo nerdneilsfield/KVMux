@@ -1,0 +1,13 @@
+# Apple Vision RecognizeDocumentsRequest (macOS 26)
+- 引用：Apple Developer Documentation RecognizeDocumentsRequest（JSON 接口）https://developer.apple.com/tutorials/data/documentation/vision/recognizedocumentsrequest.json ；WWDC25 session 272 https://developer.apple.com/videos/play/wwdc2025/272/ 。2026-12-13。
+- 阅读程度：部分页面（文档页 + WWDC 页）
+- 主张：macOS 26.0 起，Vision 新增文档结构识别，返回行、段落、表格、列表、条码，无 Markdown 输出。
+- 证据：
+  - 平台：macOS 26.0（iOS/iPadOS/Mac Catalyst/tvOS/visionOS 亦 26.0）。
+  - 摘要：“scan an image of a document and provide information about its structure”；生成 DocumentObservation，可按词/行/段落访问，还能访问 tables 和 lists。
+  - WWDC25：支持 26 种语言；词级访问不支持中日韩泰；表格为二维单元格数组，单元可跨行列；列表项本身是容器；文本含 transcript、lines、paragraphs、detectedData（DataDetection）。
+  - 为 Swift 风格 API（struct + async perform(on:)）；文档示例均为 Swift，未见 Objective-C 声明。ObjC++ 能否直接调用：未查到，应视为需要 Swift 桥接层（推断）。
+  - 简体中文是否在这 26 种语言内：未查到。
+- 局限：仅 macOS 26+；对终端/代码截图的表现无数据；表格检测是否适用无边框文本截图未知。
+- 可信度：高（官方）；中文支持和 ObjC 可行性为未查。
+- 与 KVMux 相关的点：给出段落/表格/列表，是少数系统自带的“有结构”方案，可降低自写版面代码；但需 macOS 26、Swift 桥接，且仍不是 Markdown，要自行序列化。

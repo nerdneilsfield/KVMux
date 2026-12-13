@@ -1,0 +1,12 @@
+# JSON-RPC 实现库现状（Python 服务端 / C++ 客户端）
+- 引用：PyPI JSON API：jsonrpcserver、python-lsp-jsonrpc、pygls（https://pypi.org/pypi/<name>/json）；context7 /bensynapse/jsonrpcserver 文档；GitHub API jsonrpcx/json-rpc-cxx（https://api.github.com/repos/jsonrpcx/json-rpc-cxx）；本仓库 `third_party/nlohmann_json`。2026-12-13 查询。
+- 阅读程度：元数据 + 文档片段
+- 证据：
+  - jsonrpcserver 5.2.0，2026-11-06 上传。`dispatch(request_string)` 输入请求字符串、返回响应字符串，坏请求和方法异常都变成 JSON-RPC 错误响应，不抛异常；通知返回空字符串；与传输无关。
+  - python-lsp-jsonrpc 1.1.2，2023-09-23 上传，MIT，带 stdio 流读写（LSP 分帧）。最近两年无新版本。
+  - pygls 3.0.0，2026-12-01 上传，是完整的 language server 框架，对 OCR 来说过重。
+  - json-rpc-cxx（C++，MIT，284 star）最新 release v0.3.2，2024-10-16，最近 push 同日，未归档，两年无更新。
+  - KVMux 已 vendor nlohmann_json（MIT）。
+- 局限：没有实际试用这些库；context7 的 jsonrpcserver 条目来自一个 fork 仓库路径，API 与 PyPI 包是否一致未逐项核对。
+- 可信度：中高（版本和日期来自 PyPI/GitHub API）。
+- 与 KVMux 相关的点：Python 侧可以用 jsonrpcserver 做分发，自己只写一个按行读 stdin 的循环；C++ 侧请求/响应就是两个 JSON 对象，用已有的 nlohmann_json 组装和解析即可，json-rpc-cxx 两年未更新，引入它省不了多少代码。

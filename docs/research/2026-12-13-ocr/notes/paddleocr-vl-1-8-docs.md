@@ -1,0 +1,28 @@
+# PaddleOCR-VL-1.8 官方文档、模型卡与 GGUF 卡
+- 引用：PaddlePaddle, 「PaddleOCR-VL 使用教程 (PaddleOCR-VL.en.md)」, main 分支, https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/pipeline_usage/PaddleOCR-VL.en.md ；「PaddleOCR VL 1.8」, https://www.paddleocr.ai/latest/en/version3.x/algorithm/PaddleOCR-VL/PaddleOCR-VL-1.8.html ；HF 模型卡 https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8 ；GGUF 卡 https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF ；Apple Silicon 教程 .../pipeline_usage/PaddleOCR-VL-Apple-Silicon.en.md ；context7 /paddlepaddle/paddleocr
+- 阅读程度：部分页面（WebFetch 经小模型摘要，使用教程只读到约 100k 字符中的部分；服务化 API 章节未读到）
+- 主张：
+  - PaddleOCR 3.8.0 默认用 PaddleOCR-VL-1.8 + PP-DocLayoutV4（pipeline_version="v1.8"，v1.6 可选）。
+  - 识别 VLM 与 1.5/1.6 网络结构相同，仅权重更新；新增版面模型 PP-DocLayoutV4（一次前向出类别、四边形框、阅读顺序）、可选版面形变校正（use_layout_deform，默认关）、跨页表格合并和标题重分级的后处理。
+  - 两阶段：版面分析 -> 对每个裁剪区域做 VLM 识别。文档强调必须用整条 pipeline，不能只用 VLM。
+  - 输出：print、JSON、Markdown、HTML/XLSX（表格）、docx、可视化图。
+  - 后端：PaddlePaddle、Transformers、vLLM、SGLang、FastDeploy、MLX-VLM、llama.cpp。
+- 证据：
+  - 发布日期：文档页均未写。WebSearch 摘要（仅摘要，非官方页）称 2026-12-03，arXiv 技术报告号 2612.04209（未打开）。
+  - 参数量：HF 元数据 1.0B（BF16 safetensors），文字称 0.9B；1.6 GGUF 卡元数据 0.5B，文字称 0.9B（元数据互相不一致）。
+  - 硬件矩阵（官方使用教程，context7 取回）：x64 CPU 支持 PaddlePaddle、Transformers、llama.cpp；vLLM/SGLang/FastDeploy 在 CPU 上为不支持；Apple Silicon 支持 PaddlePaddle 与 MLX-VLM。NVIDIA：PaddlePaddle/Transformers CC>=7.0、CUDA>=11.8；vLLM 0.19.0(CUDA 12.9) CC>=7.0，文档称在 32GB V100 上验证过单卡；SGLang/FastDeploy 8.0<=CC<12.0、CUDA>=12.6。
+  - Windows：vLLM/SGLang/FastDeploy 不能原生跑，建议 Docker。macOS：见 Apple Silicon 教程。
+  - Apple Silicon：需 paddlepaddle==3.2.1、paddleocr[doc-parser]、mlx-vlm>=0.3.11；`mlx_vlm.server --port 8111`，CLI 用 `--vl_rec_backend mlx-vlm-server`，模型名示例为 PaddleOCR-VL-1.6；只在 M4 上验证精度和速度；无内存要求、无速度数字；不支持 Docker 与 genai_server 启动方式。
+  - llama.cpp：GGUF 仓库官方文档给的是 PaddleOCR-VL-1.6-GGUF（未查到 1.8 的官方 GGUF）；`llama-server -m <gguf> --mmproj <mmproj.gguf> --port 8111 --temp 0`；客户端 `vl_rec_backend="llama-cpp-server"`。GGUF 卡未列文件大小和量化类型，无 CPU 速度数字。GGUF 卡许可证 Apache-2.0。注意：llama.cpp 只替代 VLM 阶段，版面检测仍由 Paddle 侧跑。
+  - 速度（官方 1.8 页）：单张 A100 80GB，1651 页预渲染页，吞吐 3.22/3.87/4.34 页/秒（并发 16/100/160），含图像加载、请求、推理、后处理、输出，不含 PDF 渲染、启动、预热，关闭 prefix caching；页面未写后端名。
+  - 精度（厂商自报）：OmniDocBench v1.6 总分 97.44（v1.6_full 端到端协议，页面级含版面形变校正）；Real5-OmniDocBench 94.67（6775 张）；Wild-OmniDocBench 91.18（1350 张，v1.5 协议）；MDPBench 91.02（17 语种，2810 张）；CHAOS-Bench 31.41（1.6 为 10.73）。1.6 为 OmniDocBench v1.6 96.3，1.5 为 v1.5 94.5（来自使用教程）。
+  - 许可证：HF 1.8 模型卡 Apache-2.0；仓库 LICENSE 为 Apache-2.0。
+  - Docker：FastDeploy 镜像约 43 GB，离线镜像约 45 GB。
+- 局限：未查到显存/内存需求；未查到 CPU 或 llama.cpp 的速度；未读 VL 服务化 API 章节；基准全部为厂商自报；基准是文档页（PDF/扫描/拍照），不是终端或 BIOS 截图。
+- 可信度：中高。官方文档与模型卡一手，但经 WebFetch 小模型摘要转述，且数字为自报。
+- 与 KVMux 相关的点：
+  - 最强的整页到 Markdown 方案，但依赖 Python 栈（paddleocr + paddlepaddle）加一个 VLM 服务，C++ 客户端只能走 HTTP/子进程。
+  - Windows 上无原生 GPU 加速的 vLLM 路径；macOS 有 MLX-VLM 路径，但只在 M4 验证；纯 CPU 路径是 llama.cpp 或 PaddlePaddle/Transformers，速度未知，需自测。
+  - 截图尺寸通常小于文档页，但滚动长图需要验证版面模型对超长图的处理（未查到）。
+
+- 主线程核验（2026-12-13）：HF 模型卡 News 原文两条 `2026.12.03`（发布 1.8 与技术报告）；CHAOS-Bench 原文 "faithful accuracy rises from 10.73 to 31.41, the hallucination rate drops from 83.71 to 63.32"（1,025 处字符级篡改、500 页论文）。HF API 显示官方 `PaddlePaddle/PaddleOCR-VL-1.8-GGUF` 存在：`PaddleOCR-VL-1.8-GGUF.gguf` 935,768,736 字节，`-mmproj.gguf` 881,770,560 字节，apache-2.0，lastModified 2026-12-03。上文“未查到 1.8 官方 GGUF”作废。

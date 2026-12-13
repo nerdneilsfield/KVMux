@@ -1,0 +1,12 @@
+# OmniDocBench 当前版本、文档类型与官方榜单
+- 引用：opendatalab, OmniDocBench GitHub README（含 changelog 与 v1.6_full 榜单）, 抓取于 2026-12-13, https://github.com/opendatalab/OmniDocBench
+- 阅读程度：部分页面（README 经 WebFetch 摘要，未读论文原文）
+- 主张：README 的 changelog 最新为 v1.7（2026-04-30，增加 Qianfan-OCR 榜单与 skills 评测）；主分支与榜单标题为 v1.6_full。基准 1651 页 PDF，10 类文档，5 种版面，3 种语言。
+- 证据：
+  - 文档类型标签：academic_literature、PPT2PDF、book、colorful_textbook、exam_paper、note、magazine、research_report、newspaper（另有一类共 10 类，摘要未列全）。README 未提网页或屏幕截图。
+  - 指标：Text Edit（越低越好）、Formula CDM、Table TEDS、Reading Order Edit；Overall = ((1 - TextEdit)*100 + TEDS + CDM)/3（v1.5 起）。
+  - v1.5（2025-09-25）加入 CDM、混合匹配；v1.6（2026-04-10）加入 MGAM 匹配并新增 296 页难例。
+  - v1.6_full 榜单（Overall / TextEdit / CDM / TEDS / ReadOrder）：PaddleOCR-VL 原版 94.18/0.040/95.91/90.65/0.135；PaddleOCR-VL-1.8 97.43/0.0259/98.25/96.63/0.1129；MinerU2.5-Pro 95.75/0.036/97.45/93.42/0.120；MinerU-2.5 93.04/0.045/95.77/87.88/0.130；dots.ocr 90.77/0.048/89.95/87.18/0.138；olmOCR 85.74/0.139/88.10/83.00/0.216；DeepSeek-OCR 2 90.25/0.050/91.84/83.89/0.144；GPT-5.2 86.59/0.114/88.21/82.95/0.193；Gemini 3 Pro 92.91/0.064/95.99/89.15/0.165；Gemini 3 Flash 92.62/0.066/95.16/89.29/0.172。榜单无 DeepSeek-OCR v1。
+- 局限：README 没有说明榜单行是官方复测还是作者自报，摘要未说明提交流程。数据全部是 PDF 页（含 PPT 转 PDF），不是屏幕截图。行内 PaddleOCR-VL-1.8 的分数与 Paddle 自己的模型卡一致（97.43 vs 97.44），而 Paddle 卡写明部分行是本地用同协议复测。
+- 可信度：中。协议公开、榜单由基准维护方发布，但谁测的不清楚；榜单上 1.8 是最新模型，榜单可能偏向基准维护方（opendatalab，同时是 MinerU 作者）的同类模型。
+- 与 KVMux 相关的点：OmniDocBench 是扫描/排版文档，不含网页与终端截图，不能直接当作“屏幕截图识别质量”的证据。

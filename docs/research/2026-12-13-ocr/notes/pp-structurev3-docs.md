@@ -1,0 +1,14 @@
+# PP-StructureV3 官方文档与 PaddleOCR 3.0 技术报告
+- 引用：PaddlePaddle, 「PP-StructureV3 Pipeline Usage」, https://www.paddleocr.ai/latest/en/version3.x/pipeline_usage/PP-StructureV3.html ；GitHub 同名 md（该文件只读到模型表）；Cheng Cui 等, "PaddleOCR 3.0 Technical Report", arXiv:2507.05595, 2025-07-08, https://arxiv.org/abs/2507.05595
+- 阅读程度：部分页面（官方页前 100k + 100k 之后的服务化章节；arXiv 仅摘要页）
+- 主张：由 7 个模块/子流水线组成：版面检测、通用 OCR、文档图像预处理（可选）、表格识别（可选）、印章（可选）、公式（可选）、图表解析（可选）。输出 Markdown/JSON/docx。技术报告摘要称 3.0 含 PP-OCRv5、PP-StructureV3、PP-ChatOCRv4，参数小于 1 亿的模型可与数十亿参数 VLM 竞争（仅摘要）。
+- 证据：
+  - Markdown：`res.save_to_markdown(save_path=...)` 或读 `res.markdown`；PDF 每页一个 md，可用 `concatenate_markdown_pages` 合并；默认忽略 number/footnote/header/footer/aside_text 等版面标签。
+  - CLI：`paddleocr pp_structurev3 -i <input> --save_path out`；可选 `--engine transformers` 或 `--engine onnxruntime --use_formula_recognition False`（部分模型不支持 ONNX Runtime）。
+  - CPU：官方页给出各模型 CPU 耗时，条件为 FP32、8 线程、Intel Xeon Gold 6271C @2.6GHz，T4 GPU，paddlepaddle-gpu 3.0.0，paddleocr 3.0.3，不含前后处理。PP-DocLayout_plus-L 634.62 ms/次(CPU) 126.01 MB；PP-DocLayout-S 18.53 ms(CPU) 4.834 MB、70.9 mAP；PP-OCRv5_server_det 383.15 ms(CPU) 84.3 MB；PP-OCRv5_mobile_det 57.77 ms(CPU) 4.7 MB；UniMERNet 公式 1530 MB（GPU 1311.84 ms）。这些是单模型单次耗时，整页端到端 CPU 耗时未查到。
+  - 服务化：POST /layout-parsing，JSON；请求 `file`（URL 或 Base64）、`fileType`(0 PDF/1 图)、`prettifyMarkdown`、`returnMarkdownImages`、`outputFormats`(仅 docx) 等；响应 `result.layoutParsingResults[]`，其中 `markdown.text`、`markdown.images`、`prunedResult`、`outputImages`。默认只处理前 10 页。
+  - 安装体积：未查到；安装方式为 `pip install "paddleocr[doc-parser]"` 加 paddlepaddle。
+  - 许可证：仓库 Apache-2.0；技术报告摘要称 Apache license。
+- 局限：未查到 OmniDocBench 分数（本页未含）、整页端到端 CPU 速度、总安装体积；技术报告只读摘要；英文文档为主，可能滞后于 3.8 版。
+- 可信度：中。官方一手，但摘要转述且缺端到端数据。
+- 与 KVMux 相关的点：纯 CPU 可跑，无需 VLM，输出 Markdown 现成；但多模型串联，CPU 整页延迟可能为秒级到数十秒（仅从单模型耗时推断，未实测）；终端/代码类等宽文本的 Markdown 还原质量未见评估。

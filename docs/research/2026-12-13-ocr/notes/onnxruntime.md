@@ -1,0 +1,12 @@
+# ONNX Runtime 预编译包与 CMake 集成
+- 引用：Microsoft, onnxruntime releases v1.32.0, https://api.github.com/repos/microsoft/onnxruntime/releases/latest ；安装文档 https://onnxruntime.ai/docs/install/ ；LICENSE https://raw.githubusercontent.com/microsoft/onnxruntime/main/LICENSE ；另外本地下载 onnxruntime-linux-x64-1.32.0.tgz 并列出内容（实测）。2026-12-13。
+- 阅读程度：部分页面；Linux tgz 做了实际下载和解包列表
+- 主张：最新 v1.32.0（published_at 2026-11-13）；许可证 MIT；官方 Linux 预编译包内含 CMake config。
+- 证据：
+  - 资产（GitHub API，MiB）：linux-x64 tgz 13,425,244 字节（12.80MiB）；linux-aarch64 10.65MiB；osx-arm64 38,721,388（36.93MiB）；win-x64 zip 96,945,131（92.45MiB）；win-arm64 93.03MiB；win-arm64x 142.56MiB；GPU(CUDA12) 包 440MiB 级。资产列表中没有 osx-x86_64。
+  - 实测 Linux x64 包：解压后 libonnxruntime.so.1.32.0 为 34,824,680 字节；含 lib/cmake/onnxruntime/onnxruntimeConfig.cmake、onnxruntimeTargets.cmake、onnxruntimeConfigVersion.cmake 和 lib/pkgconfig/libonnxruntime.pc，以及 LICENSE、ThirdPartyNotices.txt（334,795 字节）。因此 find_package(onnxruntime CONFIG) 可用（未实际编译链接验证）。
+  - LICENSE 开头为 "MIT License, Copyright (c) Microsoft Corporation"。
+  - 安装文档：Windows 走 NuGet（Microsoft.ML.OnnxRuntime、DirectML、WinML 的 Microsoft.AI.MachineLearning）；需要 VC++ 2019 运行库。
+- 局限：未解包 osx/win 包，不确定它们是否也带 cmake config；win-x64 92MiB 的体积为何远大于 Linux 的 13MiB 未查（可能含 DirectML 等，未验证）。macOS 无 x86_64 预编译包（从资产列表推断）。静态库预编译包未见。
+- 可信度：高（API 元数据+实测 tgz）；osx/win 的 CMake 情况为未查。
+- 与 KVMux 相关的点：KVMux 规则禁止 configure 时下载，ORT 需放 third_party 或使用主机依赖；Linux 单个 so 约 35MB，Windows 包约 92MiB（压缩），对分发包体积有显著影响。MIT 许可证，需随发布物带 ThirdPartyNotices。
