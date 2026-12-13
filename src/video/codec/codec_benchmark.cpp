@@ -95,9 +95,9 @@ void pump(Codec& codec, Consume consume, auto submit, bool finish = false) {
 
 }  // namespace
 BenchmarkResult benchmark_codec(VideoCodec codec, std::atomic<int>& progress,
-                                std::stop_token stop) {
+                                const std::atomic_bool& stop) {
   const auto frames = make_frames();
-  if (stop.stop_requested()) return {};
+  if (stop.load()) return {};
 
   CodecConfig config;
   config.width = width;
@@ -110,7 +110,7 @@ BenchmarkResult benchmark_codec(VideoCodec codec, std::atomic<int>& progress,
   std::array<Time, count> arrivals{}, encoded{}, submitted{}, decoded{};
   std::binary_semaphore empty(1), ready(0);
   EncodedAccessUnit slot;
-  std::stop_source stopped;
+  std::atomic_bool stopped{false};
   auto receiver = std::async(std::launch::async, [&] {
     std::string reason;
     auto decoder = create_video_decoder(CodecBackend::automatic, reason);
@@ -122,11 +122,11 @@ BenchmarkResult benchmark_codec(VideoCodec codec, std::atomic<int>& progress,
       decoded.at(received++) = Clock::now();
       progress.store(static_cast<int>(received), std::memory_order_relaxed);
     };
-    while (!stopped.stop_requested() && !stop.stop_requested()) {
+    while (!stopped.load() && !stop.load()) {
       if (!ready.try_acquire_for(100ms)) continue;
       auto unit = std::exchange(slot, {});
       empty.release();
-      if (stop.stop_requested()) return std::string{};
+      if (stop.load()) return std::string{};
       if (!unit.capture_sequence) {
         pump<VideoDecoder, VideoFrame>(
             *decoder, consume, [&] { return decoder->finish(); }, true);
@@ -142,13 +142,13 @@ BenchmarkResult benchmark_codec(VideoCodec codec, std::atomic<int>& progress,
   });
   // The consumer must exit before its borrowed frame slot is destroyed.
   struct StopOnExit {
-    std::stop_source& source;
-    ~StopOnExit() { source.request_stop(); }
+    std::atomic_bool& source;
+    ~StopOnExit() { source.store(true); }
   } guard{stopped};
   auto send = [&](EncodedAccessUnit unit) {
     if (unit.capture_sequence)
       encoded.at(unit.capture_sequence - 1) = Clock::now();
-    if (stop.stop_requested()) return;
+    if (stop.load()) return;
     if (!empty.try_acquire_for(5s)) {
       if (receiver.wait_for(0s) == std::future_status::ready)
         (void)receiver.get();
@@ -159,7 +159,7 @@ BenchmarkResult benchmark_codec(VideoCodec codec, std::atomic<int>& progress,
   };
   auto start = Clock::now();
   for (std::size_t i = 0; i < count; ++i) {
-    if (stop.stop_requested()) return {};
+    if (stop.load()) return {};
     if (i == 1) start = Clock::now();
     if (i)
       std::this_thread::sleep_until(
@@ -178,7 +178,7 @@ BenchmarkResult benchmark_codec(VideoCodec codec, std::atomic<int>& progress,
       *encoder, send, [&] { return encoder->finish(); }, true);
   send({});
   const auto detail = receiver.get();
-  if (stop.stop_requested()) return {};
+  if (stop.load()) return {};
   std::vector<double> enc, dec, all;
   for (std::size_t i = 0; i < count; ++i) {
     enc.push_back(ms(arrivals[i], encoded[i]));

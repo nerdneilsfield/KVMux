@@ -1448,7 +1448,7 @@ int main(int argc, char** argv) {
       }
     }
   }
-  ui.benchmark.stop.request_stop();
+  ui.benchmark.stop.store(true);
   close_second();
   recording.shutdown();
   share_host.reset();

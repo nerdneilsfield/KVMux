@@ -473,7 +473,7 @@ enum class ToolPage { none, doctor, benchmark, guide, about };
 struct BenchmarkUi {
   VideoCodec codec{VideoCodec::h264};
   std::atomic<int> progress{};
-  std::stop_source stop;
+  std::atomic_bool stop{false};
   std::optional<BenchmarkResult> result;
   std::string error;
   std::future<BenchmarkResult> worker;

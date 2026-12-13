@@ -2023,23 +2023,23 @@ void benchmark_panel(UiState& ui) {
                   benchmark_frames);
     ImGui::ProgressBar(static_cast<float>(frames) / benchmark_frames,
                        {-1.F, 0.F}, progress);
-    if (bench.stop.stop_requested())
+    if (bench.stop.load())
       hint("正在取消测试…");
     else if (ImGui::Button("取消测试"))
-      bench.stop.request_stop();
+      bench.stop.store(true);
     ImGui::SameLine();
     ImGui::TextWrapped("关闭窗口后，测试将在后台继续运行。");
   } else if (action_button(bench.result ? "重新测试" : "开始测试", true,
                            nullptr, true)) {
     clear_notice(ui.media, NoticeSource::benchmark);
-    bench.stop = std::stop_source{};
+    bench.stop.store(false);
     bench.progress = 0;
     bench.result.reset();
     bench.error.clear();
     bench.worker = std::async(std::launch::async, benchmark_codec, bench.codec,
-                              std::ref(bench.progress), bench.stop.get_token());
+                              std::ref(bench.progress), std::cref(bench.stop));
   }
-  if (!running && bench.stop.stop_requested()) hint("测试已取消");
+  if (!running && bench.stop.load()) hint("测试已取消");
   if (!bench.error.empty()) hint(bench.error.c_str(), theme::warn);
   if (!bench.result) return;
   const auto& r = *bench.result;
@@ -2162,12 +2162,12 @@ void draw_tool(UiState& ui, const SessionView& view) {
                                   std::future_status::ready) {
     try {
       auto result = bench.worker.get();
-      if (!bench.stop.stop_requested()) bench.result = std::move(result);
+      if (!bench.stop.load()) bench.result = std::move(result);
     } catch (const std::exception& error) {
       bench.error = error.what();
     }
-    if (bench.stop.stop_requested()) bench.error.clear();
-    if (ui.tool != ToolPage::benchmark && !bench.stop.stop_requested())
+    if (bench.stop.load()) bench.error.clear();
+    if (ui.tool != ToolPage::benchmark && !bench.stop.load())
       set_media_notice(
           ui.media,
           bench.result ? "测试已完成。请前往「工具 → 编解码性能测试」查看结果。"
