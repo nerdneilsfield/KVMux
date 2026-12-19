@@ -781,7 +781,16 @@ a stalled captured GUI loses input authority, queued input is cleared and
 release is requested. Focus loss cancels capture intent, so returning after
 focus loss requires another activation click. A network-only interruption can
 resume retained focused intent after fresh video and current-state ACKs.
-Peer liveness expires after 10 seconds; a new session starts in Preview.
+After 10 seconds without a heartbeat, the GUI starts a new session in
+Preview. Click the video again to take control. If the handshake times out
+or the relay is busy, the GUI retries after 0.5, 1, 2, then 5 seconds and
+continues at 5-second intervals. In **连接设置**, choose **重新连接** to try
+immediately or **断开中继** to stop retrying.
+
+The relay keeps the capture and serial devices open when a client disconnects.
+After a socket failure it retries the original address and ports. If the local
+IP address has changed, select **停止共享**, update **监听地址**, then select
+**开始共享**. The relay never switches to a wildcard address on its own.
 
 ### Jetson hardware encoding investigation
 

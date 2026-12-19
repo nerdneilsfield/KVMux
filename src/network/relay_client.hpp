@@ -69,6 +69,9 @@ class RelayClient {
   explicit RelayClient(ClientOptions options);
   ~RelayClient();
   [[nodiscard]] wire::RelayRole role() const noexcept;
+  // The GUI releases input before restarting a failed transport.
+  bool reconnect_due() const;
+  unsigned reconnect_attempt() const;
   void start();
   void stop() noexcept;
   void release() noexcept;

@@ -555,6 +555,8 @@ void append_media_menu(UiState& ui, const SessionView& view,
       clear_scroll_ui(media);
       media.scroll_active = true;
       media.scroll_passive = !wheel_mode;
+      media.scroll_automatic = false;
+      media.scroll_no_progress = 0;
       if (wheel_mode) {
         actions.add(action(UiActionKind::activate_control));
         set_media_notice(media, "已开始滚动截图，请向下滚动。", false);
@@ -574,6 +576,17 @@ void append_media_menu(UiState& ui, const SessionView& view,
                          : busy,
                      "无法启动滚动截图。");
     }
+  }
+  if (media.scroll_active && !media.scroll_passive) {
+    if (ImGui::MenuItem("自动滚动截图", nullptr, &media.scroll_automatic))
+      set_media_notice(media,
+                       media.scroll_automatic
+                           ? "已开启自动滚动截图，可随时按 Host 键停止接管。"
+                           : "已暂停自动滚动截图。",
+                       false);
+    if (media.scroll_automatic &&
+        ImGui::MenuItem("固定小步长", nullptr, &media.scroll_fixed_step))
+      media.scroll_no_progress = 0;
   }
   if (media.scroll_active && ImGui::MenuItem("完成滚动截图")) {
     if (recording.finish_scroll())
@@ -737,9 +750,15 @@ void append_share(UiState& ui, const SessionView& view, UiActions& actions) {
       actions.add(action(UiActionKind::start_share));
   } else {
     if (share.phase == SharePhase::running) {
-      ImGui::TextColored(theme::rgba(loopback ? theme::warn : theme::ok),
-                         "%s   %s:%d", loopback ? "仅限本机" : "共享中",
-                         share.bind_address, share.control_port);
+      if (share.rebinding)
+        hint(
+            "正在恢复监听。请检查端口是否被占用。如果本机 IP "
+            "已更改，请停止共享并更新监听地址。",
+            theme::warn);
+      else
+        ImGui::TextColored(theme::rgba(loopback ? theme::warn : theme::ok),
+                           "%s   %s:%d", loopback ? "仅限本机" : "共享中",
+                           share.bind_address, share.control_port);
       if (std::strcmp(share.bind_address, "0.0.0.0") == 0)
         hint("正在监听所有网络接口。请在客户端填写本机的局域网地址。",
              theme::warn);
@@ -878,10 +897,8 @@ void connection_sources(UiState& ui, const SessionView& view,
       if (ImGui::Button("断开中继"))
         actions.add(action(UiActionKind::disconnect_relay));
     }
-    if (view.video.error == "UDP session expired" ||
-        view.control.error == "UDP session expired")
-      hint("请确认远端已在局域网地址上启用共享，且两端的控制端口一致。",
-           theme::warn);
+    if (view.video_retry || view.control_retry)
+      hint("可立即重新连接，或选择“断开中继”停止自动重连。");
   }
   ImGui::EndDisabled();
   if (shown_video == VideoSource::local ||
@@ -1197,7 +1214,9 @@ void append_connections(UiState& ui, const SessionView& view,
   page(ConnectionPage::connect, "连接");
   ImGui::EndDisabled();
   ImGui::SameLine();
-  page(ConnectionPage::share, sharing ? "共享中" : "共享");
+  page(ConnectionPage::share, ui.share.rebinding ? "恢复监听中"
+                              : sharing          ? "共享中"
+                                                 : "共享");
   ImGui::SameLine();
   ImGui::BeginDisabled(sharing);
   page(ConnectionPage::input, "输入");
@@ -1763,15 +1782,17 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
                   recording_state_label(recording_state));
   }
   if (ui.share.phase == SharePhase::running)
-    std::snprintf(left, sizeof(left), "共享中   %s:%d", ui.share.bind_address,
-                  ui.share.control_port);
+    std::snprintf(left, sizeof(left), "%s   %s:%d",
+                  ui.share.rebinding ? "共享已中断" : "共享中",
+                  ui.share.bind_address, ui.share.control_port);
   else if (view.captured && recording_state == RecordingState::idle)
     std::snprintf(left, sizeof(left), "%s · 已接管   |   按 %s 释放控制", place,
                   host_key_name(ui.config->host_scancode));
   char right[96];
   if (ui.share.phase == SharePhase::running)
     std::snprintf(right, sizeof(right), "%s",
-                  std::strncmp(ui.share.bind_address, "127.", 4) == 0
+                  ui.share.rebinding ? "正在恢复监听"
+                  : std::strncmp(ui.share.bind_address, "127.", 4) == 0
                       ? "仅限本机"
                       : "监听中");
   else if (viewport->Size.x < 520.F)
@@ -1781,8 +1802,8 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
                   "%s   ·   解码 %.1f   ·   显示 %.1f fps",
                   view.resolution.c_str(), d.decode_fps, d.unique_present_fps);
   const bool pasting = view.snapshot.text_paste_active;
-  const bool scrolling = ui.media.scroll_active && ui.media.scroll_passive;
-  if (!ui.overlay.show_status) return actions;
+  const bool scrolling = ui.media.scroll_active;
+  if (!ui.overlay.show_status && !scrolling) return actions;
   const auto overlay_flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar |
@@ -1849,6 +1870,11 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
             ? rec.scroll_height
             : (ui.media.saved_region ? ui.media.saved_region->height : 0U);
     const char* const tracking_label = [&] {
+      if (ui.media.scroll_source_changed) return "视频源已切换，可保存已有截图";
+      if (ui.media.scroll_waiting) return "等待画面恢复，已保留截图";
+      if (!ui.media.scroll_passive &&
+          view.snapshot.input_state == InputState::fault)
+        return "键鼠控制异常，可保存已有截图";
       switch (rec.scroll_tracking) {
         case ScrollTrackingState::waiting:
           return "等待滚动";
@@ -1863,8 +1889,13 @@ UiActions draw_status(UiState& ui, const SessionView& view) {
       }
       return "等待滚动";
     }();
-    ImGui::Text("滚动截图：%u × %u 像素 · %s", width, height, tracking_label);
-    if (!view.remote_input) {
+    ImGui::Text("滚动截图：%u × %u 像素 · %s%s", width, height, tracking_label,
+                ui.media.scroll_automatic ? " · 自动滚动" : "");
+    if (view.remote_input) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("按 %s 释放控制后可完成截图",
+                          host_key_name(ui.config->host_scancode));
+    } else {
       ImGui::SameLine();
       if (ImGui::Button("完成")) {
         if (ui.recording->finish_scroll()) {
@@ -1940,10 +1971,17 @@ void draw_banners(UiState& ui, const SessionView& view) {
   if (!view.snapshot.session_error.empty()) {
     append_banner_line(errors, "会话错误：" + view.snapshot.session_error);
   }
+  if (view.video_retry)
+    append_banner_line(errors, "正在重新连接视频中继（第 " +
+                                   std::to_string(view.video_retry) + " 次）");
+  if (view.control_retry)
+    append_banner_line(errors, "正在重新连接控制中继（第 " +
+                                   std::to_string(view.control_retry) +
+                                   " 次）");
   if (!view.video.error.empty()) {
     append_banner_line(errors, "采集错误：" + view.video.error);
   }
-  if (!view.control.error.empty()) {
+  if (!view.control.error.empty() && view.control.error != view.video.error) {
     append_banner_line(errors, "控制错误：" + view.control.error);
   }
   if (link_has_hint(view.video)) append_banner_line(errors, view.video.hint);
@@ -1973,10 +2011,10 @@ void draw_banners(UiState& ui, const SessionView& view) {
   const float x = viewport->Pos.x + (viewport->Size.x - size.x) * 0.5F;
   const float gap = ImGui::GetFrameHeightWithSpacing();
   const float reserve =
-      ui.overlay.show_status
+      (ui.overlay.show_status || media.scroll_active)
           ? ImGui::GetTextLineHeight() + 8.F +
                 (view.snapshot.text_paste_active ? gap : 0.F) +
-                (media.scroll_active && media.scroll_passive ? gap : 0.F)
+                (media.scroll_active ? gap : 0.F)
           : 0.F;
   const float min_y = std::max(y, viewport->Pos.y + chrome + 68.F);
   y = viewport->Pos.y + viewport->Size.y - reserve - size.y - 24.F;
@@ -2090,10 +2128,12 @@ void doctor_panel(UiState& ui, const SessionView& view) {
       hint(ui.share.phase == SharePhase::starting ? "正在启动共享…"
                                                   : "正在停止共享…");
     else {
-      check("监听地址", !local,
+      check("监听地址", !local && !ui.share.rebinding,
             std::string(ui.share.bind_address) + ":" +
                 std::to_string(ui.share.control_port));
-      if (local)
+      if (ui.share.rebinding)
+        hint("正在恢复监听，请检查本机地址和端口占用情况。", theme::warn);
+      else if (local)
         hint(
             "仅本机可连接。如需其他电脑接入，请停止共享并改用本机局域网地址。");
       else if (std::strcmp(ui.share.bind_address, "0.0.0.0") == 0)

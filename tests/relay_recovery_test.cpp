@@ -82,4 +82,27 @@ int main(int argc, char** argv) {
     std::cout << "real UDP blackout " << duration.count()
               << "ms recovered same session\n";
   }
+  RelayFixture relay(argv[1]);
+  UdpProxy proxy(relay.options());
+  GuiFixture gui(proxy.options());
+  gui.activate();
+  gui.after_session_tick = [&] {
+    if (!gui.client->reconnect_due()) return;
+    gui.session.release_control(PasteCancelReason::link_lost);
+    gui.client->start();
+  };
+  const auto original = proxy.session_id.load();
+  gui.session.handle_input({InputKey{0x04, true, false}});
+  proxy.blackout = true;
+  gui.run_for(11000ms);
+  assert(gui.client->reconnect_attempt() > 0);
+  proxy.blackout = false;
+  assert(gui.wait(
+      [&] {
+        return proxy.session_id != original &&
+               gui.session.snapshot().video_fresh;
+      },
+      5000ms));
+  gui.run_for(300ms);
+  assert(gui.session.snapshot().input_state == InputState::preview);
 }

@@ -3,6 +3,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
@@ -99,6 +100,9 @@ struct RelayClient::Impl {
   std::mutex lifecycle_mutex;
   mutable std::mutex mutex;
   std::atomic<bool> stopped{true};
+  bool retryable{};
+  unsigned attempt{};
+  Clock::time_point retry_at{Clock::time_point::max()};
   std::thread worker, decoder_worker;
   ControlSnapshot control;
   CaptureSnapshot capture;
@@ -256,10 +260,13 @@ struct RelayClient::Impl {
     paste->bytes.clear();
     paste->cancel_pending = false;
   }
-  void fail(std::string error) {
+  void fail(std::string error, bool retry = false) {
     spdlog::debug("Relay client failed: {}", error);
     std::lock_guard lock(mutex);
     stopped = true;
+    retryable =
+        retry && !disconnect_pending && capture.state != CaptureState::stopped;
+    if (!retryable) attempt = 0;
     suspend();
     note_paste_reason(PasteCancelReason::link_lost);
     abandon_paste(PasteUploadState::expired, wire::PasteStatusReason::session);
@@ -433,7 +440,7 @@ struct RelayClient::Impl {
     auto media_peer = udp::resolve(options.host, options.video_port, error);
     auto socket = udp::Socket::bind("0.0.0.0", 0, error);
     if (!control_peer || !media_peer || !socket) {
-      fail(error);
+      fail(error, true);
       return;
     }
     ClientSession session(*control_peer, 7, options.role);
@@ -454,8 +461,12 @@ struct RelayClient::Impl {
             std::lock_guard lock(mutex);
             traffic.control_sent_bytes += action.datagram.size();
           } else if (result == udp::SendStatus::error)
-            fail("UDP control send failed");
+            fail("UDP control send failed", true);
         } else if (action.kind == SessionAction::Kind::established) {
+          {
+            std::lock_guard lock(mutex);
+            attempt = 0;
+          }
           kcp = std::make_unique<KcpChannel>(session.tuple().conversation);
           if (options.role != wire::RelayRole::control) {
             receiver = std::make_unique<MediaReceiver>(
@@ -490,14 +501,17 @@ struct RelayClient::Impl {
           if (closing)
             stopped = true;
           else if (!stopped)
-            fail("UDP session expired");
+            fail(action.expire_cause == SessionExpireCause::handshake
+                     ? "中继握手超时，请检查共享状态和控制端口。"
+                     : "中继连接已中断，连续 10 秒未收到心跳。",
+                 true);
         } else if (action.kind == SessionAction::Kind::rejected) {
-          const char* message = "Relay already controlled";
+          const char* message = "中继正由其他会话使用。";
           if (action.rejection == wire::BusyReason::no_common_codec)
-            message = "No common relay codec";
+            message = "双方没有兼容的视频编码格式。";
           else if (action.rejection == wire::BusyReason::role_unsupported)
             message = "角色不匹配";
-          fail(message);
+          fail(message, action.rejection == wire::BusyReason::busy);
         }
       }
     };
@@ -641,7 +655,7 @@ struct RelayClient::Impl {
         auto packet = socket->receive(i == 0 ? 1ms : 0ms);
         if (packet.status == udp::ReceiveStatus::idle) break;
         if (packet.status == udp::ReceiveStatus::error) {
-          fail("UDP receive failed");
+          fail("UDP receive failed", true);
           break;
         }
         if (packet.status != udp::ReceiveStatus::datagram) continue;
@@ -863,7 +877,7 @@ struct RelayClient::Impl {
           auto result = socket->send_to(*control_peer, *bytes);
           if (result == udp::SendStatus::would_block) return false;
           if (result != udp::SendStatus::sent) {
-            fail("UDP KCP send failed");
+            fail("UDP KCP send failed", true);
             return false;
           }
           {
@@ -880,7 +894,7 @@ struct RelayClient::Impl {
               now.time_since_epoch())
               .count()));
       if (kcp->failed()) {
-        fail("KCP queue or transport failure");
+        fail("KCP queue or transport failure", true);
         break;
       }
       output = kcp->take_datagrams();
@@ -902,7 +916,14 @@ wire::RelayRole RelayClient::role() const noexcept {
 RelayClient::~RelayClient() {
   stop();
   if (impl_->worker.joinable()) impl_->worker.join();
-  if (impl_->decoder_worker.joinable()) impl_->decoder_worker.join();
+}
+bool RelayClient::reconnect_due() const {
+  std::lock_guard lock(impl_->mutex);
+  return Clock::now() >= impl_->retry_at;
+}
+unsigned RelayClient::reconnect_attempt() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->attempt;
 }
 void RelayClient::start() {
   auto& p = *impl_;
@@ -910,9 +931,10 @@ void RelayClient::start() {
   if (!p.stopped) return;
   // Do not hold p.mutex while joining: a worker may need it to finish.
   if (p.worker.joinable()) p.worker.join();
-  if (p.decoder_worker.joinable()) p.decoder_worker.join();
   {
     std::lock_guard lock(p.mutex);
+    p.retry_at = Clock::time_point::max();
+    p.retryable = false;
     p.control = {};
     p.control.recoverable_transport = true;
     p.control.state = ControlConnectionState::opening;
@@ -943,7 +965,17 @@ void RelayClient::start() {
     p.challenge_at = p.consumed = p.status_at = {};
     p.stopped = false;
   }
-  p.worker = std::thread([&p] { p.run(); });
+  p.worker = std::thread([&p] {
+    p.run();
+    // Finish decoder teardown off the GUI thread before advertising a retry.
+    if (p.decoder_worker.joinable()) p.decoder_worker.join();
+    std::lock_guard lock(p.mutex);
+    if (!p.retryable || p.capture.state != CaptureState::fault) return;
+    constexpr std::array delays{500ms, 1000ms, 2000ms, 5000ms};
+    p.retry_at = Clock::now() +
+                 delays[std::min<std::size_t>(p.attempt, delays.size() - 1)];
+    ++p.attempt;
+  });
 }
 void RelayClient::stop() noexcept {
   auto& p = *impl_;
@@ -956,6 +988,8 @@ void RelayClient::stop() noexcept {
   if (!p.stopped) p.disconnect_pending = true;
   p.control.state = ControlConnectionState::disconnected;
   p.control.release_confirmed = p.control.target_usb_ready = false;
+  p.retry_at = Clock::time_point::max();
+  p.attempt = 0;
   p.capture.state = CaptureState::stopped;
 }
 void RelayClient::release() noexcept {

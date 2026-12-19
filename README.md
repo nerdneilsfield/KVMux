@@ -147,8 +147,11 @@ Escape or **取消** leaves without saving. Pointer events during selection stay
 on this computer. The Host key stays local. The outline stays until **清除选区**.
 
 **开始滚动截图** needs a saved region and only scrolls downward. When a
-control connection is ready, KVMux activates control and uses each downward
-wheel step with the next fresh frame. When no control connection is available,
+control connection is ready, KVMux activates control and samples fresh frames
+for half a second after each downward wheel step. A brief video stall pauses sampling without discarding the image. After a new relay session starts, save the existing image before starting another scrolling screenshot.
+The status bar shows the
+stitched height. Press Host to release control and choose **完成** or **取消**.
+When no control connection is available,
 KVMux automatically enters passive scrolling mode: draw the region inside the
 scrollable content area (avoiding full-width sticky headers/footers), scroll
 on the target machine using its own input, and use **完成** / **取消** in
@@ -190,6 +193,10 @@ If the client requests a capability the relay lacks, the GUI shows
    **控制端口** is `17000` and **视频端口** is `17001`.
 4. Select **连接中继**. Wait for fresh video and ready control, then click
    the video to capture input. Only one controller is supported.
+
+After 10 seconds without a relay heartbeat, the GUI automatically tries to
+establish a new session. Click the video again to take control. In **连接设置**,
+choose **重新连接** to retry immediately or **断开中继** to stop retrying.
 
 The capture card and the CH9329 can be on different computers. These three
 GUI combinations have no recorded hardware run and no recorded manual GUI

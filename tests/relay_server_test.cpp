@@ -151,6 +151,23 @@ void large_frame_throughput_test(const char* jpeg) {
 
 int main(int argc, char** argv) {
   assert(argc > 1);
+  {
+    RelayFixture relay(argv[1]);
+    const auto ports = relay.options();
+    {
+      GuiFixture gui(ports);
+      gui.activate();
+    }
+    relay.server.stop();
+    kvmux::relay::ServerOptions options;
+    options.bind_address = ports.host;
+    options.control_port = ports.control_port;
+    options.video_port = ports.video_port;
+    std::string error;
+    assert(relay.server.start(options, error));
+    GuiFixture gui(ports);
+    gui.activate();
+  }
   admission_policy_test();
   encoder_failure_test();
   large_frame_throughput_test(argv[1]);
@@ -188,7 +205,10 @@ int main(int argc, char** argv) {
     return second->control_snapshot().state ==
            ControlConnectionState::disconnected;
   }));
-  assert(second->control_snapshot().error == "Relay already controlled");
+  assert(second->control_snapshot().error == "中继正由其他会话使用。");
+  assert(until([&] { return second->reconnect_due(); }));
+  second->stop();
+  assert(!second->reconnect_due() && second->reconnect_attempt() == 0);
   gui.run_for(100ms);
   assert(proxy.session_id == id);
   assert(proxy.challenges > 2 && proxy.proofs > 2);

@@ -218,6 +218,11 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
       reason = "hidden";
     ui.recording->cancel_scroll(reason);
     clear_scroll_ui(media);
+    set_media_notice(
+        media,
+        scroll_escape ? "已取消滚动截图" : "窗口失去焦点，滚动截图已取消。",
+        false);
+    if (scroll_escape) return;
   }
   if (media.region_selecting && preview && !media.region_dragging &&
       (event.type == SDL_EVENT_MOUSE_MOTION ||
@@ -373,9 +378,13 @@ void route_sdl_event(const SDL_Event& event, EventHost& host, UiState& ui) {
       event.type == SDL_EVENT_MOUSE_WHEEL) {
     const double sign =
         event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0 : 1.0;
-    if (event.wheel.y * sign < 0.0 && host.current_frame)
+    if (event.wheel.y * sign < 0.0 && host.current_frame) {
       media.scroll_sample_after = std::pair{host.current_frame->generation,
                                             host.current_frame->sequence};
+      // The first new frame can still precede the target's wheel response.
+      media.scroll_until =
+          std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    }
   }
   if (event.type == SDL_EVENT_MOUSE_MOTION &&
       config.mouse_mode == MouseMode::relative) {

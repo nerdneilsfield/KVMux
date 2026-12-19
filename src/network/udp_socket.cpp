@@ -38,6 +38,11 @@ constexpr auto invalid_socket = INVALID_SOCKET;
 int last_error() { return WSAGetLastError(); }
 bool interrupted(int error) { return error == WSAEINTR; }
 bool would_block(int error) { return error == WSAEWOULDBLOCK; }
+bool peer_unavailable(int error) {
+  return error == WSAEHOSTUNREACH || error == WSAENETUNREACH ||
+         error == WSAECONNREFUSED || error == WSAECONNRESET ||
+         error == WSAENOBUFS;
+}
 void close_native(NativeSocket socket) { closesocket(socket); }
 bool nonblocking(NativeSocket socket) {
   u_long enabled = 1;
@@ -51,6 +56,10 @@ constexpr auto invalid_socket = -1;
 int last_error() { return errno; }
 bool interrupted(int error) { return error == EINTR; }
 bool would_block(int error) { return error == EAGAIN || error == EWOULDBLOCK; }
+bool peer_unavailable(int error) {
+  return error == EHOSTUNREACH || error == ENETUNREACH ||
+         error == ECONNREFUSED || error == ECONNRESET || error == ENOBUFS;
+}
 void close_native(NativeSocket socket) { ::close(socket); }
 bool nonblocking(NativeSocket socket) {
   const int flags = fcntl(socket, F_GETFL, 0);
@@ -191,8 +200,13 @@ SendStatus Socket::send_to(const Endpoint& endpoint,
       reinterpret_cast<const sockaddr*>(&destination), sizeof(destination));
   if (count >= 0 && static_cast<std::size_t>(count) == bytes.size())
     return SendStatus::sent;
-  if (count < 0 && (would_block(last_error()) || interrupted(last_error())))
-    return SendStatus::would_block;
+  // A missing route or ICMP rejection does not invalidate this UDP socket.
+  // Leave retry and expiry to the bounded transport and session deadlines.
+  if (count < 0) {
+    const int error = last_error();
+    if (would_block(error) || interrupted(error) || peer_unavailable(error))
+      return SendStatus::would_block;
+  }
   return SendStatus::error;
 }
 namespace {
@@ -301,7 +315,9 @@ ReceiveResult Socket::receive(std::chrono::nanoseconds timeout) const {
         return {ReceiveStatus::datagram,
                 {source, {bytes.begin(), bytes.begin() + count}}};
       }
-      if (!would_block(last_error()) && !interrupted(last_error())) return {};
+      const int error = last_error();
+      if (peer_unavailable(error)) return {ReceiveStatus::idle, {}};
+      if (!would_block(error) && !interrupted(error)) return {};
     }
     if (Clock::now() >= deadline) return {ReceiveStatus::idle, {}};
   }

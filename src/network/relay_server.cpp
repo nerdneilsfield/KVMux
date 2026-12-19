@@ -45,6 +45,8 @@ struct RelayServer::Impl {
   wire::RelayRole role;
   EncoderFactory encoder_factory;
   ServerOptions options;
+  std::uint64_t next_paste_job_id{1};
+  std::uint16_t bound_control{}, bound_video{};
   std::optional<udp::Socket> control_socket, video_socket;
   std::atomic<bool> stopping{false};
   std::thread network_worker, media_worker;
@@ -276,7 +278,55 @@ struct RelayServer::Impl {
     reset_codec();
   }
 
+  bool bind_sockets(std::string& error) {
+    control_socket =
+        udp::Socket::bind(options.bind_address, options.control_port, error);
+    if (!control_socket) return false;
+    if (role != wire::RelayRole::control) {
+      video_socket =
+          udp::Socket::bind(options.bind_address, options.video_port, error);
+      if (!video_socket) {
+        control_socket.reset();
+        return false;
+      }
+    }
+    return true;
+  }
+
+  enum class Recovery { none, session, sockets, media };
   void run() {
+    while (!stopping) {
+      const auto recovery = serve();
+      if (stopping || recovery == Recovery::media) return;
+      if (recovery == Recovery::session) {
+        spdlog::warn("Relay: KCP session lost, waiting for a new client");
+        continue;
+      }
+      control_socket.reset();
+      video_socket.reset();
+      std::string error;
+      spdlog::warn("Relay: UDP socket error, rebinding {} on ports {}/{}",
+                   options.bind_address, options.control_port,
+                   options.video_port);
+      {
+        std::unique_lock lock(media_mutex);
+        media_wake.wait_for(lock, 200ms, [&] { return stopping.load(); });
+      }
+      while (!stopping && !bind_sockets(error)) {
+        std::unique_lock lock(media_mutex);
+        if (!snapshot.rebinding)
+          spdlog::warn("Relay: {}. Check the local address and ports.", error);
+        snapshot.rebinding = true;
+        media_wake.wait_for(lock, 1s, [&] { return stopping.load(); });
+      }
+      if (stopping) return;
+      std::lock_guard lock(media_mutex);
+      snapshot.rebinding = false;
+      spdlog::info("Relay: UDP listener restored");
+    }
+  }
+
+  Recovery serve() {
     ServerSession session(options.codec, role);
     std::unique_ptr<KcpChannel> kcp;
     std::unique_ptr<MediaPacer> pacer;
@@ -285,7 +335,6 @@ struct RelayServer::Impl {
     std::optional<wire::StateAck> ack;
     std::optional<wire::Status> status;
     std::optional<wire::PasteStatus> paste_status;
-    std::uint64_t next_paste_job_id{1};
     std::vector<std::vector<std::uint8_t>> control_output;
     std::size_t control_index{};
     struct Pending {
@@ -306,7 +355,7 @@ struct RelayServer::Impl {
     std::optional<PendingProof> pending_proof;
     auto status_at = Clock::time_point{};
     auto paste_status_at = Clock::time_point{};
-    bool fatal{};
+    auto recovery = Recovery::none;
     auto request_refresh = [&] {
       std::lock_guard lock(media_mutex);
       keyframe = true;
@@ -326,7 +375,7 @@ struct RelayServer::Impl {
           case SessionAction::Kind::send_raw:
             if (control_socket->send_to(action.peer, action.datagram) ==
                 udp::SendStatus::error)
-              fatal = true;
+              recovery = Recovery::sockets;
             break;
           case SessionAction::Kind::established:
             kcp = std::make_unique<KcpChannel>(session.tuple().conversation);
@@ -413,7 +462,7 @@ struct RelayServer::Impl {
         }
       }
     };
-    while (!stopping && !fatal) {
+    while (!stopping && recovery == Recovery::none) {
       auto now = Clock::now();
       std::vector<udp::Datagram> received;
       received.reserve(32);
@@ -433,12 +482,13 @@ struct RelayServer::Impl {
         auto input = control_socket->receive(i == 0 ? first_wait : 0ns);
         if (input.status == udp::ReceiveStatus::idle) break;
         if (input.status == udp::ReceiveStatus::error) {
-          fatal = true;
+          recovery = Recovery::sockets;
           break;
         }
         if (input.status == udp::ReceiveStatus::datagram)
           received.push_back(std::move(input.datagram));
       }
+      if (recovery != Recovery::none) break;
       // Raw cancellation overtakes reliable edges already in this bounded
       // batch.
       std::stable_sort(received.begin(), received.end(),
@@ -533,6 +583,7 @@ struct RelayServer::Impl {
         } else
           sink->set_control_active(false);
       }
+      if (recovery != Recovery::none) break;
       if (!kcp) continue;
       for (unsigned i = 0; i < 32; ++i) {
         auto bytes = kcp->receive();
@@ -663,13 +714,13 @@ struct RelayServer::Impl {
               wire::encode_envelope({wire::EnvelopeKind::kcp, session.tuple(),
                                      control_output[control_index]});
           if (!bytes) {
-            fatal = true;
+            recovery = Recovery::session;
             return false;
           }
           auto result = control_socket->send_to(peer, *bytes);
           if (result == udp::SendStatus::would_block) return false;
           if (result != udp::SendStatus::sent) {
-            fatal = true;
+            recovery = Recovery::sockets;
             return false;
           }
           ++control_index;
@@ -680,12 +731,13 @@ struct RelayServer::Impl {
       if (!kcp) continue;
       kcp->update(milliseconds(now));
       if (kcp->failed()) {
-        fatal = true;
+        recovery = Recovery::session;
         continue;
       }
       control_output = kcp->take_datagrams();
       control_index = 0;
       (void)drain_control();
+      if (recovery != Recovery::none) break;
       if (!pacer) continue;
       now = Clock::now();
       admission->poll(now);
@@ -752,7 +804,7 @@ struct RelayServer::Impl {
         auto result = video_socket->send_to(peer, *bytes);
         if (result == udp::SendStatus::would_block) break;
         if (result != udp::SendStatus::sent) {
-          fatal = true;
+          recovery = Recovery::sockets;
           break;
         }
         pending.reset();
@@ -771,22 +823,29 @@ struct RelayServer::Impl {
         }
         if (!media_error.empty()) {
           spdlog::error("Relay media: {}", media_error);
-          fatal = true;
+          recovery = Recovery::media;
         }
       }
     }
     revoke();
     {
       std::lock_guard lock(media_mutex);
-      if (fatal) {
+      if (!media_error.empty()) {
         failed = true;
-        failure = media_error.empty() ? "Relay network error" : media_error;
+        failure = media_error;
+        recovery = Recovery::media;
       }
+      const auto nominal = snapshot.nominal_interval;
+      snapshot = {};
+      snapshot.nominal_interval = snapshot.admission_interval = nominal;
+      snapshot.transport_bytes_per_second = options.transport_bytes_per_second;
+      keyframe = false;
       media_generation = 0;
       credit = false;
       offer.reset();
     }
     media_wake.notify_one();
+    return recovery;
   }
 };
 RelayServer::RelayServer(CaptureSource* c, Ch9329ControlSink* s,
@@ -853,17 +912,13 @@ bool RelayServer::start(const ServerOptions& options, std::string& error) {
             1, 1'000'000LL * mode.frame_rate.denominator /
                    mode.frame_rate.numerator));
   }
-  p.control_socket =
-      udp::Socket::bind(options.bind_address, options.control_port, error);
-  if (!p.control_socket) return false;
-  if (p.role != wire::RelayRole::control) {
-    p.video_socket =
-        udp::Socket::bind(options.bind_address, options.video_port, error);
-    if (!p.video_socket) {
-      p.control_socket.reset();
-      return false;
-    }
-  }
+  if (!p.bind_sockets(error)) return false;
+  // Preserve OS-assigned ports across recovery. Readers never access sockets
+  // while the network worker replaces them.
+  p.bound_control = p.options.control_port =
+      p.control_socket->local_port().value_or(0);
+  p.bound_video = p.options.video_port =
+      p.video_socket ? p.video_socket->local_port().value_or(0) : 0;
   p.stopping = false;
   p.media_error.clear();
   p.failed = false;
@@ -885,6 +940,9 @@ void RelayServer::stop() noexcept {
   }
   p.control_socket.reset();
   p.video_socket.reset();
+  p.bound_control = p.bound_video = 0;
+  std::lock_guard lock(p.media_mutex);
+  p.snapshot.rebinding = false;
 }
 ServerSnapshot RelayServer::snapshot() const {
   std::lock_guard lock(impl_->media_mutex);
@@ -893,12 +951,6 @@ ServerSnapshot RelayServer::snapshot() const {
   value.failure = impl_->failure;
   return value;
 }
-std::uint16_t RelayServer::control_port() const {
-  return impl_->control_socket ? impl_->control_socket->local_port().value_or(0)
-                               : 0;
-}
-std::uint16_t RelayServer::video_port() const {
-  return impl_->video_socket ? impl_->video_socket->local_port().value_or(0)
-                             : 0;
-}
+std::uint16_t RelayServer::control_port() const { return impl_->bound_control; }
+std::uint16_t RelayServer::video_port() const { return impl_->bound_video; }
 }  // namespace kvmux::relay

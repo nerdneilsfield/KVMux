@@ -579,6 +579,7 @@ int main(int argc, char** argv) {
       relay_mode = relay_modes.front();
     }
     form.close_connections_when_ready = true;
+    if (ui.media.scroll_active) ui.media.scroll_source_changed = true;
     close_second();
     retire_session();
     video_client = std::move(new_video);
@@ -803,6 +804,7 @@ int main(int argc, char** argv) {
         now - share_status_at >= std::chrono::milliseconds(500)) {
       const auto server_state = share_host->server->snapshot();
       share.media_reason = server_state.last_reason;
+      share.rebinding = server_state.rebinding;
       if (server_state.failed) {
         ui.tool = ToolPage::none;
         ui.connection.open_connections = true;
@@ -832,6 +834,7 @@ int main(int argc, char** argv) {
       share.capture_state.reset();
       share.control_state.reset();
       share.media_reason = relay::MediaReason::none;
+      share.rebinding = false;
       share.phase = SharePhase::idle;
       spdlog::info("Share: stopped");
     }
@@ -890,6 +893,7 @@ int main(int argc, char** argv) {
                                 item.text, "2");
           break;
         case UiActionKind::start_preview:
+          if (ui.media.scroll_active) ui.media.scroll_source_changed = true;
           (void)session->select_capture(
               ui.connection.devices[static_cast<std::size_t>(
                   ui.connection.selected_device)],
@@ -1194,6 +1198,19 @@ int main(int argc, char** argv) {
       second_valid = fresh;
     }
     session->tick();
+    const bool retry_video = video_client && video_client->reconnect_due();
+    const bool retry_control = control_client &&
+                               control_client != video_client &&
+                               control_client->reconnect_due();
+    if (retry_video || retry_control) {
+      session->release_control(PasteCancelReason::link_lost);
+      host.remote_buttons = 0;
+      if (retry_video) {
+        if (ui.media.scroll_active) ui.media.scroll_source_changed = true;
+        video_client->start();
+      }
+      if (retry_control) control_client->start();
+    }
     if (auto newest = session->take_latest_frame()) {
       current_frame = std::move(newest);
       diagnostics->record_decode(current_frame->decoded);
@@ -1201,28 +1218,6 @@ int main(int argc, char** argv) {
     if (current_frame &&
         current_frame->generation != session->snapshot().capture.generation)
       current_frame.reset();
-    if (ui.media.scroll_active && current_frame) {
-      if (ui.media.scroll_passive) {
-        const auto now = std::chrono::steady_clock::now();
-        const auto id =
-            std::pair{current_frame->generation, current_frame->sequence};
-        if (id != ui.media.scroll_last_submitted &&
-            now >= ui.media.scroll_next_sample_at) {
-          if (recording.sample_scroll(*current_frame)) {
-            ui.media.scroll_last_submitted = id;
-            ui.media.scroll_next_sample_at =
-                now + std::chrono::milliseconds(33);
-          }
-        }
-      } else if (ui.media.scroll_sample_after &&
-                 current_frame->generation ==
-                     ui.media.scroll_sample_after->first &&
-                 current_frame->sequence >
-                     ui.media.scroll_sample_after->second) {
-        if (recording.sample_scroll(*current_frame))
-          ui.media.scroll_sample_after.reset();
-      }
-    }
     if (current_frame) {
       const auto decision =
           frame_upload(primary_uploaded, current_frame->generation,
@@ -1242,16 +1237,36 @@ int main(int argc, char** argv) {
       }
     }
     const auto snapshot = session->snapshot();
-    const bool scroll_video_fresh =
-        ui.media.scroll_passive
-            ? decoded_video_fresh(snapshot, std::chrono::steady_clock::now())
-            : snapshot.video_fresh;
-    if (ui.media.scroll_active &&
-        (!scroll_video_fresh || (!ui.media.scroll_passive &&
-                                 snapshot.input_state == InputState::fault))) {
-      recording.cancel_scroll(!scroll_video_fresh ? "stale-video"
-                                                  : "input-fault");
-      clear_scroll_ui(ui.media);
+    if (ui.media.scroll_active && !ui.media.scroll_source_changed) {
+      auto& media = ui.media;
+      const auto now = std::chrono::steady_clock::now();
+      // Relay loss recovery can advance the decoder generation without
+      // changing the source. Keep the stitcher and wait for a fresh frame.
+      if (!current_frame || !decoded_video_fresh(snapshot, now) ||
+          current_frame->generation != snapshot.capture.generation ||
+          now - current_frame->arrival >= std::chrono::milliseconds(500)) {
+        media.scroll_waiting = true;
+      } else {
+        const auto id =
+            std::pair{current_frame->generation, current_frame->sequence};
+        const bool after_wheel = media.scroll_sample_after &&
+                                 now < media.scroll_until &&
+                                 id.first == media.scroll_sample_after->first &&
+                                 id.second > media.scroll_sample_after->second;
+        if ((media.scroll_passive || after_wheel || media.scroll_waiting) &&
+            id != media.scroll_last_submitted &&
+            now >= media.scroll_next_sample_at &&
+            recording.sample_scroll(*current_frame)) {
+          media.scroll_waiting = false;
+          const auto tracking = recording.status().scroll_tracking;
+          media.scroll_no_progress =
+              tracking == ScrollTrackingState::overlap_lost
+                  ? media.scroll_no_progress + 1
+                  : 0;
+          media.scroll_last_submitted = id;
+          media.scroll_next_sample_at = now + std::chrono::milliseconds(33);
+        }
+      }
     }
     if (current_frame && snapshot.video_fresh &&
         current_frame->generation == snapshot.capture.generation &&
@@ -1333,6 +1348,9 @@ int main(int argc, char** argv) {
     view.resolution = resolution;
     view.relay_video_open = static_cast<bool>(video_client);
     view.relay_control_open = static_cast<bool>(control_client);
+    if (video_client) view.video_retry = video_client->reconnect_attempt();
+    if (control_client && control_client != video_client)
+      view.control_retry = control_client->reconnect_attempt();
     view.renderer_width = renderer.width();
     view.renderer_height = renderer.height();
     view.pointer = snapshot.pointer;

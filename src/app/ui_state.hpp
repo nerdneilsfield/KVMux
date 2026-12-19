@@ -401,9 +401,12 @@ struct MediaUi {
   Rect region_cancel_hit{};
   bool scroll_active{false};
   bool scroll_passive{false};
+  bool scroll_waiting{}, scroll_source_changed{};
+  bool scroll_automatic{}, scroll_fixed_step{};
+  std::uint32_t scroll_no_progress{};
   std::optional<std::pair<std::uint64_t, std::uint64_t>> scroll_sample_after;
   std::optional<std::pair<std::uint64_t, std::uint64_t>> scroll_last_submitted;
-  std::chrono::steady_clock::time_point scroll_next_sample_at{};
+  std::chrono::steady_clock::time_point scroll_next_sample_at{}, scroll_until{};
   ImVec2 region_start{};
   ImVec2 region_end{};
   Rect displayed_video_rect{};
@@ -458,6 +461,7 @@ inline constexpr const char* kShareEncodings[] = {
     "H.265（体积优先）"};
 struct ShareUi {
   SharePhase phase{SharePhase::idle};
+  bool rebinding{};
   relay::MediaReason media_reason{relay::MediaReason::none};
   std::optional<CaptureState> capture_state;
   std::optional<ControlConnectionState> control_state;
@@ -514,6 +518,7 @@ struct SessionView {
   DiagnosticsSnapshot diagnostics{};
   bool relay_video_open{false};
   bool relay_control_open{false};
+  unsigned video_retry{}, control_retry{};
   std::optional<double> video_bytes_per_second;
   std::optional<double> control_bytes_per_second;
   std::optional<relay::ClientVideoSnapshot> relay_video;
@@ -666,9 +671,13 @@ inline void clear_saved_region(MediaUi& media) {
 inline void clear_scroll_ui(MediaUi& media) noexcept {
   media.scroll_active = false;
   media.scroll_passive = false;
+  media.scroll_waiting = media.scroll_source_changed = false;
+  media.scroll_automatic = media.scroll_fixed_step = false;
+  media.scroll_no_progress = 0;
   media.scroll_sample_after.reset();
   media.scroll_last_submitted.reset();
   media.scroll_next_sample_at = {};
+  media.scroll_until = {};
 }
 
 inline bool decoded_video_fresh(
